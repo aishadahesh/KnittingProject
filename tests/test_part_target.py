@@ -129,3 +129,16 @@ def test_the_simulator_flies_at_its_own_pace_not_the_real_arms():
     finally:
         controller.close()
         controller.robot.disconnect()
+
+
+def test_a_simulated_part_does_not_count_as_scanned_for_the_real_arm(tmp_path):
+    for name, real, log in (("ur5_20261118_130236_part00", False, "Scan finished"), ("ur5_20261118_150000_part00", True, "Scan stopped")):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "ur5_0001_a.png").write_bytes(b"")
+        (folder / "ur5_0001_a.json").write_text(f'{{"path": "{(folder / "ur5_0001_a.png").as_posix()}", "capture_view": "a", '
+                                                f'"robot_is_real": {str(real).lower()}}}', encoding="utf-8")
+        (folder / ur5_scan.RUN_LOG).write_text(log, encoding="utf-8")
+    assert ur5_scan.last_session(tmp_path, "_part00", real=False) == ("ur5_20261118_130236_part00", ["a"], True)
+    assert ur5_scan.last_session(tmp_path, "_part00", real=True) == ("ur5_20261118_150000_part00", ["a"], False)
+    assert ur5_scan.last_session(tmp_path, "_part01", real=True) == ("", [], False)

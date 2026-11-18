@@ -187,15 +187,15 @@ def saved_captures(folder: Path) -> list[dict]:
     return [record for record in records if isinstance(record, dict) and record.get("path") and record.get("capture_view")]
 
 
-def last_session(scans: Path, tag: str) -> tuple[str, list[str], bool]:
-    """The newest session whose name ends with `tag`: its id, the views it holds, and whether its run finished.
-    ("", [], False) when there is none."""
-    folders = sorted(path for path in Path(scans).glob(f"ur5_*{tag}") if path.is_dir())
-    if not folders:
-        return "", [], False
-    log = folders[-1] / RUN_LOG
-    finished = log.is_file() and "Scan finished" in log.read_text(encoding="utf-8")
-    return folders[-1].name, [record["capture_view"] for record in saved_captures(folders[-1])], finished
+def last_session(scans: Path, tag: str, real: bool) -> tuple[str, list[str], bool]:
+    """The newest session whose name ends with `tag` and whose pictures the real arm (`real`) or the simulator took:
+    its id, the views it holds, and whether its run finished. ("", [], False) when there is none."""
+    for folder in sorted((path for path in Path(scans).glob(f"ur5_*{tag}") if path.is_dir()), reverse=True):
+        records = saved_captures(folder)
+        if records and bool(records[0].get("robot_is_real")) == real:
+            log = folder / RUN_LOG
+            return folder.name, [record["capture_view"] for record in records], log.is_file() and "Scan finished" in log.read_text(encoding="utf-8")
+    return "", [], False
 
 
 def extract_from_video(folder: Path, fabric_check=None, min_coverage: float = 0.0, on_kept=None) -> VideoSampler:

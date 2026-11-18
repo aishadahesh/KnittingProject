@@ -573,7 +573,7 @@ class UR5ModeController:
             self.status = f"No capture path: {self.plan_error}"
             return False
         try:
-            self.plan, self.tour = _solve_capture(self.state, self.robot.refresh().joints)
+            self.plan, self.tour = _solve_capture(self.state, self.robot.refresh().joints, self.robot.is_real)
             self.plan_error = ""
         except Exception as exc:
             self.plan = None
@@ -678,7 +678,7 @@ class UR5ModeController:
             joints = (self.robot.refresh().joints if self.robot.transport.linked()
                       else list(self.state.get("ur5_home_joints") or ur5_robot.DEFAULT_HOME_JOINTS))
             try:
-                self.preview_plan, _ = _solve_capture(self.state, joints)
+                self.preview_plan, _ = _solve_capture(self.state, joints, self.robot.is_real)
                 self.preview_error = ""
             except Exception as exc:
                 self.preview_plan, self.preview_error = None, str(exc)
@@ -2177,18 +2177,19 @@ def _capture_settings(state) -> dict:
         subject_xy        = _part_subject(state))
 
 
-def _solve_capture(state, joints):
+def _solve_capture(state, joints, real: bool):
     """The panel's capture plan from `joints`, and for the parts tour each part's own plan, chained from the last.
 
     The tour goes on from where the last one stopped: a part whose newest session finished is left out, and
-    one that stopped part-way is planned for the views it still lacks and continues that session."""
+    one that stopped part-way is planned for the views it still lacks and continues that session. Only sessions
+    the same kind of arm took count: `real`, or the simulator."""
     settings = _capture_settings(state)
     if settings["pattern"] != "parts":
         return scan_geometry.build_capture_plan(joints, **settings), []
     scans = Path(state.project_root) / "robot_scans"
     tour = []
     for part in workcell.parts():
-        session, taken, finished = ur5_scan.last_session(scans, _part_tag(part["number"]))
+        session, taken, finished = ur5_scan.last_session(scans, _part_tag(part["number"]), real)
         if finished:
             continue
         x, y, z = part["centre"]
