@@ -103,6 +103,7 @@ Place the fabric flat over the printed ChArUco board (`config/charuco_board.json
 
 `uv run --extra camera python scripts/fetch_mobilesam.py` downloads the optional fabric segmentation model.
 Calibration tools include `scripts/calibrate_lens.py` and `scripts/make_charuco_board.py`.
+`teleop_tool_offset` is the controller tool point that recorded TCP poses and `config/hand_eye.json` are relative to; the planner and simulated camera place the lens at that point plus the calibrated mount (`hand_eye.lens_offset`) and use the measured lens, so do not set the tool offset to the lens distance.
 Run each script with `--help` for its accepted inputs.
 
 ## Reconstruction environment

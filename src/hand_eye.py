@@ -48,13 +48,51 @@ TRUST_REPORTED_WITHIN_M = 0.005
 TRUST_REPORTED_WITHIN_DEG = 3.0
 
 
-def load_intrinsics(path: Path = INTRINSICS_JSON) -> dict | None:
-    """The measured lens, or None when it has not been measured."""
+_loaded: dict = {}
+
+
+def _read_json(path: Path, keys) -> dict | None:
+    """The JSON object at `path` when it holds every one of `keys`, else None. Asked every frame, so the
+    file is read again only when it changes on disk."""
+    path = Path(path)
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        return None
+    cached = _loaded.get(str(path))
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) and "fx" in data else None
+    data = data if isinstance(data, dict) and all(key in data for key in keys) else None
+    _loaded[str(path)] = (stamp, data)
+    return data
+
+
+def load_intrinsics(path: Path = INTRINSICS_JSON) -> dict | None:
+    """The measured lens, or None when it has not been measured."""
+    return _read_json(path, ("fx",))
+
+
+def measured_intrinsics(width: int, height: int) -> dict | None:
+    """The measured lens scaled to a `width` x `height` picture, or None when it has not been measured."""
+    measured = load_intrinsics()
+    return None if measured is None else intrinsics_for(width, height, measured)
+
+
+def lens_fov(fallback_deg: float) -> float:
+    """The lens's horizontal field of view (deg): measured, else `fallback_deg`."""
+    measured = load_intrinsics()
+    return float(fallback_deg) if measured is None else float(measured["fov_degrees"])
+
+
+def lens_offset(tool_point: float) -> float:
+    """Flange to lens along the tool axis (m): the controller tool point the mount was calibrated from, plus the
+    calibrated mount's reach past it. The mount's ~1 deg tilt and sub-millimetre sideways offset are left out."""
+    calibration = load_calibration()
+    return float(tool_point) + (0.0 if calibration is None else float(calibration["translation"][2]))
 
 
 def intrinsics_for(width: int, height: int, measured: dict) -> dict:
@@ -115,29 +153,9 @@ def params_from_matrix(matrix: np.ndarray) -> np.ndarray:
     return np.concatenate([Rotation.from_matrix(matrix[:3, :3]).as_rotvec(), matrix[:3, 3]])
 
 
-_loaded: dict = {}
-
-
 def load_calibration(path: Path = HAND_EYE_JSON) -> dict | None:
-    """The saved calibration, or None when the mount has not been calibrated.
-
-    The panel asks every frame; the file is read again only when it changes on disk."""
-    path = Path(path)
-    try:
-        stamp = path.stat().st_mtime_ns
-    except OSError:
-        return None
-    cached = _loaded.get(str(path))
-    if cached is not None and cached[0] == stamp:
-        return cached[1]
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict) or "rotvec" not in data or "translation" not in data:
-        data = None
-    _loaded[str(path)] = (stamp, data)
-    return data
+    """The saved calibration, or None when the mount has not been calibrated."""
+    return _read_json(path, ("rotvec", "translation"))
 
 
 def calibration_matrix(calibration: dict) -> np.ndarray:

@@ -22,12 +22,6 @@ FOV = 40.0
 WIDTH, HEIGHT = 640, 480
 
 
-@pytest.fixture(autouse=True)
-def _no_measured_lens(tmp_path, monkeypatch):
-    """The synthetic pictures are taken through the ideal lens, not the one in config/camera_intrinsics.json."""
-    monkeypatch.setattr(hand_eye.load_intrinsics, "__defaults__", (tmp_path / "no_lens.json",))
-
-
 def _synthetic_scan(tmp_path, rotvec=TRUE_ROTVEC, translation=TRUE_TRANSLATION, target=TRUE_TARGET, fov=FOV):
     """Captures of a dark disc at `target`, taken with a camera mounted at (rotvec, translation) on
     the tool, from the views a splat scan plans: straight down at two heights and tilted rings."""
@@ -196,3 +190,16 @@ def test_a_reported_pose_far_from_the_planned_one_is_not_trusted():
     assert hand_eye.arm_pose({"target_position": planned, "actual_tcp_pose": far}) == planned
     assert hand_eye.arm_pose({"target_position": planned}) == planned
     assert hand_eye.arm_pose({}) is None
+
+
+def test_the_lens_is_the_tool_point_plus_the_calibrated_mount(tmp_path, monkeypatch):
+    assert hand_eye.lens_offset(0.0306) == pytest.approx(0.0306)
+    assert hand_eye.lens_fov(55.0) == pytest.approx(55.0)
+    mount, lens = tmp_path / "hand_eye.json", tmp_path / "camera_intrinsics.json"
+    mount.write_text(json.dumps({"rotvec": [0.0, 0.0, 0.0], "translation": [0.0, 0.0, 0.0199]}))
+    lens.write_text(json.dumps({"fx": 929.0, "fy": 930.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480, "fov_degrees": 38.0}))
+    monkeypatch.setattr(hand_eye.load_calibration, "__defaults__", (mount,))
+    monkeypatch.setattr(hand_eye.load_intrinsics, "__defaults__", (lens,))
+    assert hand_eye.lens_offset(0.0306) == pytest.approx(0.0505)
+    assert hand_eye.lens_fov(55.0) == pytest.approx(38.0)
+    assert hand_eye.measured_intrinsics(320, 240)["fl_x"] == pytest.approx(464.5)

@@ -2115,7 +2115,7 @@ def _build_world_scene_dict(state, show_robot=True, show_frusta=True, show_board
             joints = list(st.joints[:6])
     if joints is None:
         joints = list(state.get('ur5_home_joints') or gui_ur5.ur5_robot.DEFAULT_HOME_JOINTS)
-    tool_offset = float(state.get('teleop_tool_offset', gui_ur5.scan_geometry.ENDOSCOPE_TIP_OFFSET))
+    tool_offset = gui_ur5.lens_offset(state)
     cam_pos, cam_rotvec = gui_ur5.scan_geometry.camera_pose(joints, tool_offset)
     cam_pose = [*cam_pos, *cam_rotvec]
     plan_poses, part_views = [], []
@@ -2133,7 +2133,7 @@ def _build_world_scene_dict(state, show_robot=True, show_frusta=True, show_board
                 float(state.get('teleop_camera_height', 0.07)),
                 float(state.get('teleop_subject_distance', 0.20)),
                 tool_offset,
-                float(state.get('ur5_splat_fov', 55.0)),
+                gui_ur5.lens_fov(state),
                 float(state.get('teleop_grid_overlap', 0.3)),
                 max(1, int(state.get('scanner_angles', 1))),
                 float(state.get('teleop_max_tilt', 35.0)),

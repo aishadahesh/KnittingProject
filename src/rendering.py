@@ -1966,9 +1966,7 @@ class MeshRenderer:
 
         if intrinsics is None:
             import hand_eye
-            measured = hand_eye.load_intrinsics()
-            if measured is not None:
-                intrinsics = hand_eye.intrinsics_for(out_w, out_h, measured)
+            intrinsics = hand_eye.measured_intrinsics(out_w, out_h)
         elif isinstance(intrinsics, dict) and "fx" in intrinsics and "fl_x" not in intrinsics:
             import hand_eye
             intrinsics = hand_eye.intrinsics_for(out_w, out_h, intrinsics)
@@ -2038,7 +2036,7 @@ class MeshRenderer:
             ws,
             draw_robot=False,
             draw_frusta=False,
-            draw_shadows=joints is not None,
+            draw_shadows=False,
             view=view,
             target_fbo=self.wrist_fbo,
         )

@@ -21,6 +21,7 @@ from imgui_bundle import imgui
 from PIL import Image
 
 import gaussian_splatting
+import hand_eye
 import paths
 import scan_geometry
 import splat_gl
@@ -385,7 +386,7 @@ def _make_preview(state, controller) -> None:
         controller.status = "Splatting preview needs captures that recorded their height over the fabric"
         return
     outline = scan_geometry.FabricRegion(corners).outline if len(corners) >= 3 else None
-    records, fov, turn = list(view.records), float(state.get("ur5_splat_fov", 55.0)), state.get("ur5_camera_image_turn") or None
+    records, fov, turn = list(view.records), hand_eye.lens_fov(state.get("ur5_splat_fov", 55.0)), state.get("ur5_camera_image_turn") or None
     saved_to = Path(state.project_root) / "robot_scans" / view.session / "splat_preview.jpg"
 
     def lay():

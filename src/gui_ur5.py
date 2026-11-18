@@ -311,10 +311,10 @@ class UR5ModeController:
 
     def _sim_camera_pose_provider(self):
         joints = self.robot.refresh().joints
-        tool_offset = float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET))
+        tool_offset = lens_offset(self.state)
         pos, rotvec = scan_geometry.camera_pose(joints, tool_offset)
         pose = [*pos, *rotvec]
-        fov = float(self.state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES))
+        fov = lens_fov(self.state)
         fz = _settings_fabric_z(self.state, None)
         return pose, fov, (*workcell.fabric_center()[:2], float(fz))
 
@@ -823,7 +823,7 @@ class UR5ModeController:
 
     def _jog_loop(self, step) -> None:
         try:
-            position, rotvec = scan_geometry.camera_pose(self.robot.refresh().joints, float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET)))
+            position, rotvec = scan_geometry.camera_pose(self.robot.refresh().joints, lens_offset(self.state))
             axes = scan_geometry.camera_rotation(rotvec, _image_turn(self.state))
             right, down = (np.r_[axes[:2, column], 0.0] / max(float(np.linalg.norm(axes[:2, column])), 1e-9) for column in (0, 1))
             target = position + step[0] * right - step[1] * down
@@ -850,7 +850,7 @@ class UR5ModeController:
             self.status = "Corner not marked: set the fabric height first (Measure with the camera, or a ruler gap)"
             return
         try:
-            position, rotvec = scan_geometry.camera_pose(self.robot.joints_now(), float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET)))
+            position, rotvec = scan_geometry.camera_pose(self.robot.joints_now(), lens_offset(self.state))
             corner = scan_geometry.fabric_point_below(position, rotvec, _settings_fabric_z(self.state, None),
                                                       float(self.state.get("teleop_subject_distance", 0.20)))
         except Exception as exc:
@@ -875,10 +875,10 @@ class UR5ModeController:
             self.status = "Outline not set: set the fabric height first (Measure with the camera, or a ruler gap)"
             return
         try:
-            position, rotvec = scan_geometry.camera_pose(self.robot.joints_now(), float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET)))
+            position, rotvec = scan_geometry.camera_pose(self.robot.joints_now(), lens_offset(self.state))
             _, mask = fabric_detector.coverage(frame.image)
             corners = scan_geometry.outline_from_mask(mask, position, rotvec, _image_turn(self.state), _settings_fabric_z(self.state, None),
-                                                      float(self.state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES)))
+                                                      lens_fov(self.state))
         except Exception as exc:
             self.status = f"Outline not set: {exc}"
             return
@@ -904,7 +904,7 @@ class UR5ModeController:
         try:
             region = _fabric_region(self.state)
             here = region.centre[:2] if region is not None and region.has_outline else scan_geometry.camera_position(
-                self.robot.refresh().joints, float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET)))[:2]
+                self.robot.refresh().joints, lens_offset(self.state))[:2]
             here = np.asarray(here, dtype=float)
             self.status = "Calibrating the camera: looking straight down at the fabric"
             view = self._fly_over(here, CALIBRATION_HEIGHT, stop)
@@ -917,7 +917,7 @@ class UR5ModeController:
             self._fly_over(here, CALIBRATION_HEIGHT, stop)
 
             width = before.size[0]
-            fov = float(self.state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES))
+            fov = lens_fov(self.state)
             focal = gaussian_splatting.intrinsics_from_fov(width, before.size[1], fov)["fl_x"]
             turn, error, scale = scan_geometry.calibrate_image_turn(scan_geometry._heading_of(view.rotvec), slides[0], slides[1],
                                                                    view.position[2] - _settings_fabric_z(self.state, view), focal)
@@ -1022,7 +1022,7 @@ class UR5ModeController:
 
     def camera_height_over_fabric(self, joints) -> float:
         """How far the camera stands over the fabric plane with the arm in `joints`."""
-        camera = scan_geometry.camera_position(joints, float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET)))
+        camera = scan_geometry.camera_position(joints, lens_offset(self.state))
         return float(camera[2] - _settings_fabric_z(self.state, None))
 
     def adopt_camera_height(self, joints=None, overview=False) -> None:
@@ -1077,7 +1077,7 @@ class UR5ModeController:
         """Put the fabric plane `gap` under the camera in `joints`."""
         if gap <= 0.0:
             raise RuntimeError("the gap must be more than 0 cm")
-        camera = scan_geometry.camera_position(joints, float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET)))
+        camera = scan_geometry.camera_position(joints, lens_offset(self.state))
         self._set_fabric_plane(float(camera[2] - float(gap)))
 
     def _set_fabric_plane(self, z: float) -> None:
@@ -1102,7 +1102,7 @@ class UR5ModeController:
         the picture slipped. As true as the lens field of view under 1 Setup > Calibration."""
         stop = self._centring_stop
         try:
-            position, _ = scan_geometry.camera_pose(self.robot.refresh().joints, float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET)))
+            position, _ = scan_geometry.camera_pose(self.robot.refresh().joints, lens_offset(self.state))
             here, height = position[:2], float(position[2] - _settings_fabric_z(self.state, None))
             self.status = "Measuring the fabric height: looking straight down"
             view = self._fly_over(here, height, stop)
@@ -1115,7 +1115,7 @@ class UR5ModeController:
             self._fly_over(here, height, stop)
             if min(slides) <= 0.0 or abs(slides[0] - slides[1]) > MEASURE_AGREEMENT * max(slides):
                 raise RuntimeError("the two probes disagree - is there textured fabric under the camera, and did the arm move?")
-            fov = float(self.state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES))
+            fov = lens_fov(self.state)
             focal = gaussian_splatting.intrinsics_from_fov(before.size[0], before.size[1], fov)["fl_x"]
             gap = focal / float(np.mean(slides))
         except Exception as exc:
@@ -1271,7 +1271,7 @@ class UR5ModeController:
         try:
             region = _fabric_region(self.state)
             start = region.centre[:2] if region is not None and region.has_outline else scan_geometry.camera_position(
-                self.robot.refresh().joints, float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET)))[:2]
+                self.robot.refresh().joints, lens_offset(self.state))[:2]
             here = np.asarray(start, dtype=float)
 
             self.status = "Centring: looking at the fabric from above"
@@ -1314,7 +1314,7 @@ class UR5ModeController:
         A touched corner measures the fabric's height, so it sets the plane (and moves the other
         corners onto it); three or more give the outline that keeps every automatic frame on the cloth.
         """
-        tool_offset = float(self.state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET))
+        tool_offset = lens_offset(self.state)
         try:
             corner = scan_geometry.camera_position(self.robot.joints_now(), tool_offset)
             at_home = float(scan_geometry.camera_position(ur5_robot.DEFAULT_HOME_JOINTS, tool_offset)[2])
@@ -1402,7 +1402,7 @@ class UR5ModeController:
                 cx, cy, cz = workcell.fabric_center()
                 rgb = renderer.render_wrist_camera(
                     [cx, cy, cz + 0.25, float(np.pi), 0.0, 0.0],
-                    float(self.state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES)),
+                    lens_fov(self.state),
                     (cx, cy, cz),
                     0.18,
                     512,
@@ -1858,7 +1858,9 @@ def _draw_setup_tab(state, controller, renderer):
     _draw_field(state, "teleop_move_seconds")
     imgui.separator_text("Calibration")
     imgui.text_colored(COLOR_MUTED, "Lens and tool")
-    _help("Tool offset: flange to camera along the tool axis. Lens FOV: horizontal, degrees (the mount calibration under 4 Results measures it too). Measured, not guessed, so a planned view and the camera are the same place.")
+    _help("Tool offset: flange to the controller's tool point along the tool axis; the lens is there plus the calibrated mount "
+          f"(now {lens_offset(state) * 1000:.1f} mm from the flange). Lens FOV: horizontal, degrees, used until the lens is "
+          f"calibrated (now {lens_fov(state):.1f} deg).")
     for key in ("teleop_tool_offset", "ur5_splat_fov", "teleop_subject_distance"):
         _draw_field(state, key)
     busy = controller.centring
@@ -2122,6 +2124,16 @@ def _fabric_region(state):
     return scan_geometry.FabricRegion(np.asarray(corners, dtype=float)) if len(corners) else None
 
 
+def lens_offset(state) -> float:
+    """Flange to lens (m): the panel's controller tool point plus the calibrated mount."""
+    return hand_eye.lens_offset(state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET))
+
+
+def lens_fov(state) -> float:
+    """The lens's horizontal field of view (deg): measured, else the panel's."""
+    return hand_eye.lens_fov(state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES))
+
+
 def _capture_settings(state) -> dict:
     """The panel's fields as build_capture_plan's arguments, which is where the two meet."""
     corners = [list(corner) for corner in state.get("teleop_fabric_corners", [])]
@@ -2132,7 +2144,7 @@ def _capture_settings(state) -> dict:
         orbit_radius      = float(state.get("teleop_orbit_radius", 0.10)),
         max_tilt_deg      = float(state.get("teleop_max_tilt", 35.0)),
         image_turn        = _image_turn(state),
-        tool_offset       = float(state.get("teleop_tool_offset", scan_geometry.ENDOSCOPE_TIP_OFFSET)),
+        tool_offset       = lens_offset(state),
         arc_degrees       = float(state.get("teleop_arc", 240.0)),
         elevation_degrees = float(state.get("teleop_elevation", 75.0)),
         rings             = int(state.get("teleop_rings", 3)),
@@ -2144,7 +2156,7 @@ def _capture_settings(state) -> dict:
         taught            = list(state.get("teleop_taught_views", [])),
         fabric_z          = _measured_fabric_z(state),
         fabric_outline    = corners,
-        lens_hfov_deg     = float(state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES)),
+        lens_hfov_deg     = lens_fov(state),
         grid_overlap      = float(state.get("teleop_grid_overlap", 0.3)),
         sweep_overlap     = float(state.get("teleop_sweep_overlap", 0.65)),
         grid_views_per_station = int(state.get("teleop_grid_views", 1)),
@@ -2272,7 +2284,7 @@ def _draw_capture_height(state, controller, pattern):
 
     frame = None if controller.camera is None else controller.camera.latest_frame()
     pixels_x, pixels_y = frame.size if frame is not None else clamp_capture_size(state.get("ur5_capture_width", 1280))
-    across = scan_geometry.frame_side(height, float(state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES)))
+    across = scan_geometry.frame_side(height, lens_fov(state))
     imgui.text(f"One frame covers {across * 100:.1f} x {across * pixels_y / pixels_x * 100:.1f} cm of fabric, "
                f"{across * 1000.0 / pixels_x:.2f} mm per pixel")
     imgui.text_colored(COLOR_OK if pattern in HEIGHT_USE else COLOR_MUTED,
@@ -3281,7 +3293,7 @@ def _splat_flow(state, controller, session_id, folder, records) -> dict:
             if older_than_calibration:
                 controller.dataset = gaussian_splatting.export_dataset(
                     records, folder / "splat_dataset", session_id=session_id,
-                    fov_degrees=float(state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES)), image_turn=_image_turn(state))
+                    fov_degrees=lens_fov(state), image_turn=_image_turn(state))
             else:
                 controller.dataset = gaussian_splatting.export_dataset(records, folder / "splat_dataset", session_id=session_id,
                                                                        calibration=hand_eye.load_calibration(),
@@ -3294,7 +3306,7 @@ def _splat_flow(state, controller, session_id, folder, records) -> dict:
     def solve():
         controller.robot_solved, controller.colmap_dataset = None, None
         controller.robot_solver = _start_pose_solve(controller, folder, len(records),
-                                                    float(state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES)), COLMAP_DATASET_NAME)
+                                                    lens_fov(state), COLMAP_DATASET_NAME)
 
     def train():
         state.ur5_splat_command = command
@@ -3407,7 +3419,7 @@ def _draw_splat_advanced(state, controller, session_id, folder, records, shown, 
                     solve_folder.mkdir(parents=True)
                     write_json(solve_folder / "combined.json", {"sessions": [folder.name, *extras]})
                 controller.robot_solver = _start_pose_solve(controller, solve_folder, count,
-                                                            float(state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES)),
+                                                            lens_fov(state),
                                                             COLMAP_DATASET_NAME)
             if why_not:
                 imgui.end_disabled()
@@ -3440,7 +3452,7 @@ def _draw_splat_advanced(state, controller, session_id, folder, records, shown, 
                 controller.colmap_dataset = gaussian_splatting.export_dataset(
                     records, folder / "splat_dataset_planner", session_id=session_id,
                     hand_eye=gaussian_splatting.hand_eye_matrix(float(state.get("ur5_splat_camera_offset", gaussian_splatting.DEFAULT_CAMERA_OFFSET_M))),
-                    fov_degrees=float(state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES)),
+                    fov_degrees=lens_fov(state),
                     image_turn=_image_turn(state))
                 controller.status = f"Exported {controller.colmap_dataset.image_count} images with the planner's poses"
             except Exception as exc:
@@ -3673,7 +3685,7 @@ def _start_free_session(state, controller):
     if controller.free is not None:
         controller.free.close()
     folder = Path(state.project_root) / "robot_scans" / time.strftime("free_%Y%m%d_%H%M%S")
-    controller.free = free_capture.FreeCaptureSession(folder, float(state.get("ur5_splat_fov", gaussian_splatting.DEFAULT_FOV_DEGREES)))
+    controller.free = free_capture.FreeCaptureSession(folder, lens_fov(state))
     state.swatch_session_id = folder.name
     if hasattr(state, "save_active_swatch"):
         state.save_active_swatch()

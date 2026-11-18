@@ -28,6 +28,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image, ImageDraw
 
+import hand_eye
 import workcell
 
 
@@ -426,6 +427,8 @@ class SimCameraBackend(CameraBackend):
             colors = scene.get("colors")
             mesh_epoch = scene.get("mesh_epoch")
             intrinsics = scene.get("intrinsics", self.intrinsics)
+            if intrinsics is None:
+                intrinsics = hand_eye.measured_intrinsics(self.width, self.height)
             dist_coeffs = scene.get("dist_coeffs", self.dist_coeffs)
 
             if prepared_meshes is not None and (mesh_epoch is None or int(mesh_epoch) != self._loaded_mesh_epoch):
