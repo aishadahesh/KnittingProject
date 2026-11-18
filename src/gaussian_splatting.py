@@ -1184,8 +1184,37 @@ def crop_splat(source, target, outline_xy, surface_z: float, parser: dict) -> di
     inside = (np.all(sides >= 0.0, axis=1) | np.all(sides <= 0.0, axis=1)) & (np.abs(world[:, 2] - surface_z) <= CROP_SLAB_M)
     if not inside.any():
         raise RuntimeError("no Gaussian lies over the part")
+    over = int(inside.sum())
+    inside[inside] = main_colour(world[inside, :2], splat["colours"][inside], splat["opacity"][inside])
     write_splat_table(splat["table"][inside], target)
-    return {"kept": int(inside.sum()), "total": splat["count"]}
+    return {"kept": int(inside.sum()), "other_colour": over - int(inside.sum()), "total": splat["count"]}
+
+
+# A part is one fabric; a neighbour's that its rectangle still holds is another colour. Colour is compared
+# over patches this wide, as hue (r, g, b over their sum), so a knit's light and dark stripes are one colour.
+CROP_PATCH_M = 0.003
+CROP_COLOUR_GAP = 0.02
+
+
+def main_colour(xy, colours, opacity) -> np.ndarray:
+    """Which Gaussians lie in a patch of the larger of two hues; every one when the two are closer than
+    CROP_COLOUR_GAP. `xy` in metres."""
+    _, patch = np.unique(np.floor(np.asarray(xy) / CROP_PATCH_M).astype(np.int64), axis=0, return_inverse=True)
+    patch = patch.ravel()
+    sums = np.zeros((patch.max() + 1, 3))
+    np.add.at(sums, patch, np.asarray(colours, dtype=float) * np.asarray(opacity, dtype=float)[:, None])
+    hue = sums / np.maximum(sums.sum(axis=1, keepdims=True), 1e-9)
+    counts = np.bincount(patch)
+    first = hue[np.argmax(np.linalg.norm(hue - np.average(hue, axis=0, weights=counts), axis=1))]
+    centres = np.array([first, hue[np.argmax(np.linalg.norm(hue - first, axis=1))]])
+    for _ in range(20):
+        label = np.argmin(np.linalg.norm(hue[:, None] - centres[None], axis=2), axis=1)
+        if np.all(label == label[0]):
+            return np.ones(len(patch), dtype=bool)
+        centres = np.array([np.average(hue[label == j], axis=0, weights=counts[label == j]) for j in (0, 1)])
+    if np.linalg.norm(centres[0] - centres[1]) < CROP_COLOUR_GAP:
+        return np.ones(len(patch), dtype=bool)
+    return label[patch] == np.argmax(np.bincount(label, weights=counts, minlength=2))
 
 
 def write_splat_table(table: np.ndarray, target) -> None:

@@ -68,9 +68,20 @@ def test_a_crop_keeps_only_the_gaussians_over_the_part(tmp_path):
     outline = [[0.244, 0.561], [0.276, 0.561], [0.276, 0.755], [0.244, 0.755]]
     kept = gaussian_splatting.crop_splat(tmp_path / "splat.ply", tmp_path / "part.ply", outline, 0.067, parser)
     over = (world[:, 0] >= 0.244) & (world[:, 0] <= 0.276) & (world[:, 1] >= 0.561) & (world[:, 2] >= 0.062)
-    assert kept == {"kept": int(over.sum()), "total": 5000}
+    assert kept == {"kept": int(over.sum()), "other_colour": 0, "total": 5000}
     cropped = gaussian_splatting.load_splat_ply(tmp_path / "part.ply")
     assert np.allclose(np.sort(cropped["positions"][:, 0]), np.sort(positions[over, 0]))
+
+
+def test_a_neighbours_colour_is_dropped_but_a_knits_stripes_are_kept():
+    rng = np.random.default_rng(3)
+    xy = np.c_[rng.uniform(0.0, 0.03, 6000), rng.uniform(0.0, 0.08, 6000)]
+    shade = np.where(np.floor(xy[:, 0] / 0.0004) % 2 == 0, 0.45, 0.75)[:, None]       # light and dark stripes
+    lavender, beige = np.array([0.95, 0.93, 1.05]), np.array([1.03, 1.0, 0.94])
+    colours = shade * np.where(xy[:, 1:2] < 0.057, lavender, beige)
+    kept = gaussian_splatting.main_colour(xy, colours, np.ones(6000))
+    assert np.array_equal(kept, xy[:, 1] < 0.057)
+    assert gaussian_splatting.main_colour(xy, shade * lavender, np.ones(6000)).all()
 
 
 def test_object_only_is_guessed_for_a_small_dark_thing_and_not_for_a_light_cloth(tmp_path):

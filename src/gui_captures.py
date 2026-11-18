@@ -556,12 +556,13 @@ def draw_splat_viewer(controller, artifacts) -> None:
                     parser = max(output.glob("*/splatfacto/*/dataparser_transforms.json"), key=lambda path: path.stat().st_mtime)
                     kept = gaussian_splatting.crop_splat(source, cropped, found["corners"], found["centre"][2],
                                                          json.loads(parser.read_text(encoding="utf-8")))
-                    return f"Kept {kept['kept']:,} of {kept['total']:,} Gaussians over part {number:02d} -> {cropped.name}"
+                    return (f"Kept {kept['kept']:,} of {kept['total']:,} Gaussians over part {number:02d}, "
+                            f"{kept['other_colour']:,} of another colour dropped -> {cropped.name}")
 
                 start(crop)
             if imgui.is_item_hovered():
-                imgui.set_tooltip(f"Keeps only the Gaussians over part {number:02d}'s rectangle and within 5 mm of the cloth, dropping the "
-                                  "neighbouring parts and the haze under the surface. "
+                imgui.set_tooltip(f"Keeps only the Gaussians over part {number:02d}'s rectangle, within 5 mm of the cloth and of its main "
+                                  "colour, dropping the neighbouring parts and the haze under the surface. "
                                   f"Writes {source.stem}_part{number:02d}.ply beside it.")
     azimuth, elevation, zoom = view.splat_view
     pan = tuple(getattr(view, "splat_pan", (0.0, 0.0)))
