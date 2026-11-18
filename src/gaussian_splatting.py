@@ -1164,11 +1164,16 @@ def clean_splat(source, target, object_only: bool = True) -> dict[str, int]:
     return {"kept": int(keep.sum()), "invisible": invisible, "dark": dark, "detached": detached, "total": int(len(table))}
 
 
-def crop_splat(source, target, outline_xy, parser: dict) -> dict[str, int]:
-    """`source` PLY cut down to the Gaussians over `outline_xy`, written to `target`.
+# A flat cloth's splat also grows Gaussians up to 2 cm under the surface; seen at a slant they
+# show beside the part, over its neighbours. Within this of the surface a 0.3 mm splat is whole.
+CROP_SLAB_M = 0.005
 
-    `outline_xy` is a convex polygon in the robot base frame (m). `parser` is the run's
-    dataparser_transforms.json, which took that frame to the splat's: p_splat = scale * (R p + t)."""
+
+def crop_splat(source, target, outline_xy, surface_z: float, parser: dict) -> dict[str, int]:
+    """`source` PLY cut down to the Gaussians over `outline_xy` and within CROP_SLAB_M of `surface_z`, written to `target`.
+
+    `outline_xy` is a convex polygon and `surface_z` the cloth's height, in the robot base frame (m). `parser` is the
+    run's dataparser_transforms.json, which took that frame to the splat's: p_splat = scale * (R p + t)."""
     splat = load_splat_ply(source, thin=False)
     move = np.asarray(parser["transform"], dtype=float)
     world = (splat["positions"] / float(parser["scale"]) - move[:, 3]) @ move[:, :3]
@@ -1176,7 +1181,7 @@ def crop_splat(source, target, outline_xy, parser: dict) -> dict[str, int]:
     edges = np.roll(corners, -1, axis=0) - corners
     offsets = world[:, None, :2] - corners[None]
     sides = edges[None, :, 0] * offsets[..., 1] - edges[None, :, 1] * offsets[..., 0]
-    inside = np.all(sides >= 0.0, axis=1) | np.all(sides <= 0.0, axis=1)
+    inside = (np.all(sides >= 0.0, axis=1) | np.all(sides <= 0.0, axis=1)) & (np.abs(world[:, 2] - surface_z) <= CROP_SLAB_M)
     if not inside.any():
         raise RuntimeError("no Gaussian lies over the part")
     write_splat_table(splat["table"][inside], target)

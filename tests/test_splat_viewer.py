@@ -60,14 +60,14 @@ def test_floaters_and_invisible_blobs_are_cleaned_away(tmp_path):
 
 def test_a_crop_keeps_only_the_gaussians_over_the_part(tmp_path):
     rng = np.random.default_rng(2)
-    world = np.c_[rng.uniform(0.20, 0.30, 5000), rng.uniform(0.55, 0.75, 5000), rng.uniform(0.06, 0.07, 5000)]
+    world = np.c_[rng.uniform(0.20, 0.30, 5000), rng.uniform(0.55, 0.75, 5000), rng.uniform(0.045, 0.07, 5000)]
     parser = {"transform": [[1.0, 0.0, 0.0, -0.26], [0.0, 1.0, 0.0, -0.66], [0.0, 0.0, 1.0, -0.12]], "scale": 23.0}
     move = np.array(parser["transform"])
     positions = (parser["scale"] * (world @ move[:, :3].T + move[:, 3])).astype(np.float32)
     write_full_splat(tmp_path / "splat.ply", positions, np.tile([0.5, 0.5, 0.5], (5000, 1)), np.full(5000, 3.0), np.full(5000, -6.0))
     outline = [[0.244, 0.561], [0.276, 0.561], [0.276, 0.755], [0.244, 0.755]]
-    kept = gaussian_splatting.crop_splat(tmp_path / "splat.ply", tmp_path / "part.ply", outline, parser)
-    over = (world[:, 0] >= 0.244) & (world[:, 0] <= 0.276) & (world[:, 1] >= 0.561)
+    kept = gaussian_splatting.crop_splat(tmp_path / "splat.ply", tmp_path / "part.ply", outline, 0.067, parser)
+    over = (world[:, 0] >= 0.244) & (world[:, 0] <= 0.276) & (world[:, 1] >= 0.561) & (world[:, 2] >= 0.062)
     assert kept == {"kept": int(over.sum()), "total": 5000}
     cropped = gaussian_splatting.load_splat_ply(tmp_path / "part.ply")
     assert np.allclose(np.sort(cropped["positions"][:, 0]), np.sort(positions[over, 0]))
