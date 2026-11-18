@@ -180,6 +180,23 @@ class LiveVideo:
             write_json(self.sampler.folder / VIDEO_STILLS, self.sampler.stills, indent=None)
 
 
+def saved_captures(folder: Path) -> list[dict]:
+    """The planned views a session folder holds, as their saved records, in file order (video stills left out)."""
+    records = [json.loads(sidecar.read_text(encoding="utf-8")) for sidecar in sorted(Path(folder).glob("ur5_*.json"))]
+    return [record for record in records if isinstance(record, dict) and record.get("path") and record.get("capture_view")]
+
+
+def last_session(scans: Path, tag: str) -> tuple[str, list[str], bool]:
+    """The newest session whose name ends with `tag`: its id, the views it holds, and whether its run finished.
+    ("", [], False) when there is none."""
+    folders = sorted(path for path in Path(scans).glob(f"ur5_*{tag}") if path.is_dir())
+    if not folders:
+        return "", [], False
+    log = folders[-1] / RUN_LOG
+    finished = log.is_file() and "Scan finished" in log.read_text(encoding="utf-8")
+    return folders[-1].name, [record["capture_view"] for record in saved_captures(folders[-1])], finished
+
+
 def extract_from_video(folder: Path, fabric_check=None, min_coverage: float = 0.0, on_kept=None) -> VideoSampler:
     """Choose the pictures again from the session's recorded video, replacing the ones chosen live."""
     import cv2
@@ -244,6 +261,7 @@ class RealScanRunner:
         *,
         output_root: str | Path = "robot_scans",
         session_tag: str = "",
+        resume: str = "",
         pattern_signature: str = "",
         settings_snapshot: dict[str, Any] | None = None,
         estimated_cell_colors=None,
@@ -277,6 +295,10 @@ class RealScanRunner:
         self.min_coverage = float(min_coverage)
 
         self.session_tag = str(session_tag)
+        # A session to add to: its saved pictures count, its numbering goes on, and no video is
+        # recorded over the one it already has.
+        self.resume = str(resume)
+        self.numbered_from = 0
         self.session_id = ""
         self.output_dir = Path(output_root)
         self.capture_records: list[dict[str, Any]] = []
@@ -356,10 +378,11 @@ class RealScanRunner:
             self._set(status="Cannot start: " + "; ".join(issues), error="; ".join(issues))
             return False
 
-        self.session_id = time.strftime("ur5_%Y%m%d_%H%M%S") + self.session_tag
+        self.session_id = self.resume or time.strftime("ur5_%Y%m%d_%H%M%S") + self.session_tag
         self.output_dir = Path(self.output_dir) / self.session_id
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        self.capture_records = []
+        self.capture_records = saved_captures(self.output_dir) if self.resume else []
+        self.numbered_from = len(self.capture_records)
         self.analysis_results = None
         self.video_feed = None
         self._stop.clear()
@@ -382,11 +405,11 @@ class RealScanRunner:
                 self._set(error=f"Could not open a database session: {exc}")
 
         self._set(
-            running=True, paused=False, finished=False, target_index=0, captured=0, video_frames=0,
+            running=True, paused=False, finished=False, target_index=0, captured=len(self.capture_records), video_frames=0,
             session_id=self.session_id, output_dir=str(self.output_dir),
             status="Starting scan", error="",
         )
-        if self.video and self.save_images:
+        if self.video and self.save_images and not self.resume:
             self.video_feed = LiveVideo(self.camera, VideoSampler(self.output_dir, self.fabric_check, self.min_coverage,
                                                               lambda kept: self._set(video_frames=kept)))
             self.video_feed.start()
@@ -565,7 +588,7 @@ class RealScanRunner:
     def _store_capture(self, frame, pose, target_index, station, row, col, view, quality=None) -> dict[str, Any]:
         """Saves the image and writes its metadata and colour measurement."""
         stem = (
-            f"ur5_{target_index + 1:04d}_row_{row + 1:02d}_col_{col + 1:02d}"
+            f"ur5_{self.numbered_from + target_index + 1:04d}_row_{row + 1:02d}_col_{col + 1:02d}"
             f"_station_{station + 1:03d}_{view.replace(' ', '_')}"
         )
         path = self.output_dir / f"{stem}.png"

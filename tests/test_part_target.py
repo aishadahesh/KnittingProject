@@ -1,11 +1,14 @@
 """Targeting a fabric part: every capture pattern centres on its centre, inside the whole fabric's outline."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 import gui_ur5
 import scan_geometry
 import ur5_robot
+import ur5_scan
 import workcell
 
 
@@ -62,16 +65,32 @@ def test_the_parts_tour_checks_every_part_and_runs_one_session_per_part(tmp_path
         controller.camera = robot_camera.RobotCamera(robot_camera.SyntheticCameraBackend(size=(160, 120)))
         controller.camera.start()
         assert controller.build_plan(), controller.status
-        assert [number for number, _ in controller.tour] == [part["number"] for part in two]
-        for (number, plan), part in zip(controller.tour, two):
+        assert [number for number, _, _ in controller.tour] == [part["number"] for part in two]
+        for (number, plan, _), part in zip(controller.tour, two):
             assert np.asarray(plan.subject)[:2] == pytest.approx(part["centre"][:2], abs=1e-6)
-        assert len(controller.plan.viewpoints) == sum(len(plan.viewpoints) for _, plan in controller.tour)
+        assert len(controller.plan.viewpoints) == sum(len(plan.viewpoints) for _, plan, _ in controller.tour)
         gui_ur5._start_run(state, controller, "capture")
         controller.centring_thread.join(timeout=120)
         assert controller.status.startswith("Scanned 2 of 2 parts"), controller.status
         sessions = sorted(path for path in (tmp_path / "robot_scans").iterdir() if path.is_dir())
         assert [path.name[-6:] for path in sessions] == [f"part{part['number']:02d}" for part in two]
         assert all(list(path.glob("*.json")) for path in sessions)
+
+        stopped = sessions[1]
+        views = [record["capture_view"] for record in ur5_scan.saved_captures(stopped)]
+        log = stopped / ur5_scan.RUN_LOG
+        log.write_text(log.read_text(encoding="utf-8").replace("Scan finished", "Scan stopped"), encoding="utf-8")
+        for sidecar in sorted(stopped.glob("ur5_*.json"))[-2:]:
+            for leftover in stopped.glob(sidecar.stem + "*"):
+                leftover.unlink()
+        assert controller.build_plan(), controller.status
+        assert [(number, len(plan.viewpoints), resume) for number, plan, resume in controller.tour] == [(two[1]["number"], 2, stopped.name)]
+        gui_ur5._start_run(state, controller, "capture")
+        controller.centring_thread.join(timeout=120)
+        assert controller.status.startswith("Scanned 1 of 1 parts"), controller.status
+        refilled = ur5_scan.saved_captures(stopped)
+        assert sorted(record["capture_view"] for record in refilled) == sorted(views)
+        assert len({Path(record["path"]).name[:8] for record in refilled}) == len(views)
     finally:
         controller.close()
         if controller.camera is not None:

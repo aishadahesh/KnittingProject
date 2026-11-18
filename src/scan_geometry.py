@@ -1300,7 +1300,7 @@ def build_capture_plan(joints, *, pattern="orbit", count=6, subject_distance=0.2
                        centre_xy=None, max_tilt_deg=35.0, image_turn=IDENTITY_TURN, splat_views_per_ring=12,
                        splat_layers=2, grid_views_per_station=1, grid_height_passes=1, grid_overview_height=None, grid_overview_joints=None,
                        sweep_overlap=0.65, camera_mount=None, splat_subject=None, splat_layer_step=None,
-                       splat_layer_radii=None, subject_xy=None) -> CapturePlan:
+                       splat_layer_radii=None, subject_xy=None, taken=()) -> CapturePlan:
     """Solve and check a whole capture path before any of it can be commanded.
 
     Every viewpoint is solved from the previous one, so consecutive configurations stay on
@@ -1323,6 +1323,7 @@ def build_capture_plan(joints, *, pattern="orbit", count=6, subject_distance=0.2
 
     `subject_xy` (x, y on the fabric plane) is what the orbit, centred, splat and centre views centre on,
     instead of the outline's middle or the spot the camera looks at; the outline still keeps frames on the cloth.
+    `taken` names views already photographed: they are left out, and the rest solved and checked from `joints`.
     """
     fabric_z = fabric_height(subject_distance, fabric_z)
     region = FabricRegion(np.asarray(fabric_outline, dtype=float).reshape(-1, 3)) if len(fabric_outline) else None
@@ -1399,6 +1400,7 @@ def build_capture_plan(joints, *, pattern="orbit", count=6, subject_distance=0.2
     # Enter the sweep at whichever end is nearer. Starting from the far end spends a large
     # reconfiguration just getting there, for nothing. A taught path is flown in the order
     # it was taught, because that order is part of what was taught.
+    views = [view for view in views if view.name not in set(taken)]
     if len(views) > 1 and pattern != "taught":
         first, last = [_probe(view, tool_offset, here) for view in (views[0], views[-1])]
         if last is not None and first is not None and last < first:

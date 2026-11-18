@@ -275,8 +275,9 @@ class UR5ModeController:
         # or "" for none. The arm does not move while one is pending.
         self.pending_start = ""
         self.plan: scan_geometry.CapturePlan | None = None
-        # The parts tour's own plans, (part number, plan), that `plan` joins for drawing and checking.
-        self.tour: list[tuple[int, scan_geometry.CapturePlan]] = []
+        # The parts tour's own plans, (part number, plan, session it continues or ""), that `plan` joins
+        # for drawing and checking.
+        self.tour: list[tuple[int, scan_geometry.CapturePlan, str]] = []
         self.plan_error = ""
         self.rehearse_index = -1
         self.rehearse_thread: threading.Thread | None = None
@@ -586,7 +587,9 @@ class UR5ModeController:
                        + (f", {moved} moved to the nearest safe spot" if moved else "")
                        + (f", {len(plan.skipped)} skipped - nothing safe near them" if plan.skipped else "")
                        + f". Worst move {max(point.transition_deg for point in plan.viewpoints):.0f} deg, fabric plane z {plan.fabric_z:+.3f} m"
-                       + ("" if self.robot.connected else f". Planned from the last joints read - {self.robot.state.error or 'the arm is not connected'}; Run waits for it"))
+                       + ("" if self.robot.connected else f". Planned from the last joints read - {self.robot.state.error or 'the arm is not connected'}; Run waits for it")
+                       + ("" if not self.tour else f". Tour of {len(self.tour)} parts from part {self.tour[0][0]:02d}"
+                          + (f", adding {len(self.tour[0][1].viewpoints)} views to {self.tour[0][2]}" if self.tour[0][2] else "")))
         return plan.clear
 
     @property
@@ -1164,8 +1167,8 @@ class UR5ModeController:
         flying the next one from anywhere else would be a move Check never saw."""
         stop, tour = self._centring_stop, list(self.tour)
         scanned = 0
-        for number, plan in tour:
-            self.runner = _make_runner(self.state, self, plan, number)
+        for number, plan, resume in tour:
+            self.runner = _make_runner(self.state, self, plan, number, resume)
             if not self.runner.start():
                 break
             while self.runner.running:
@@ -1552,7 +1555,7 @@ def scan_plan_inputs(state):
     return joints, settings
 
 
-def _make_runner(state, controller, plan, part):
+def _make_runner(state, controller, plan, part, resume=""):
     """Assembles a run around one plan, snapshotting everything it must not read live."""
     storage = scanner_core._scanner_storage(state)
     signature = ""
@@ -1572,7 +1575,8 @@ def _make_runner(state, controller, plan, part):
         plan,
         storage,
         output_root=Path(state.project_root) / "robot_scans",
-        session_tag="" if part is None else f"_part{part:02d}",
+        session_tag="" if part is None else _part_tag(part),
+        resume=resume,
         pattern_signature=signature,
         settings_snapshot={
             **settings,
@@ -2169,22 +2173,35 @@ def _capture_settings(state) -> dict:
 
 
 def _solve_capture(state, joints):
-    """The panel's capture plan from `joints`, and for the parts tour each part's own plan, chained from the last."""
+    """The panel's capture plan from `joints`, and for the parts tour each part's own plan, chained from the last.
+
+    The tour goes on from where the last one stopped: a part whose newest session finished is left out, and
+    one that stopped part-way is planned for the views it still lacks and continues that session."""
     settings = _capture_settings(state)
     if settings["pattern"] != "parts":
         return scan_geometry.build_capture_plan(joints, **settings), []
+    scans = Path(state.project_root) / "robot_scans"
     tour = []
     for part in workcell.parts():
+        session, taken, finished = ur5_scan.last_session(scans, _part_tag(part["number"]))
+        if finished:
+            continue
         x, y, z = part["centre"]
-        plan = scan_geometry.build_capture_plan(joints, **{**settings, "pattern": "splat", "subject_xy": (x, y), "fabric_z": z,
+        plan = scan_geometry.build_capture_plan(joints, **{**settings, "pattern": "splat", "subject_xy": (x, y), "fabric_z": z, "taken": taken,
                                                            "fabric_outline": [[cx, cy, z] for cx, cy in workcell.fabric_corners()]})
-        tour.append((part["number"], plan))
+        tour.append((part["number"], plan, session if taken else ""))
         joints = plan.viewpoints[-1].config
-    plans = [plan for _, plan in tour]
+    if not tour:
+        raise RuntimeError("every part is scanned already - its newest session finished")
+    plans = [plan for _, plan, _ in tour]
     joined = dataclasses.replace(plans[0], pattern="parts", poses=np.concatenate([plan.poses for plan in plans]),
                                  **{name: sum((getattr(plan, name) for plan in plans), [])
                                     for name in ("view_names", "station_ids", "station_cells", "viewpoints", "skipped")})
     return joined, tour
+
+
+def _part_tag(number) -> str:
+    return f"_part{number:02d}"
 
 
 def _part_subject(state):
