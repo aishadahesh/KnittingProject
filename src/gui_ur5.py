@@ -699,11 +699,14 @@ class UR5ModeController:
                 self.plan = None
 
     def apply_capture_settings(self) -> None:
-        """Push the panel's pacing and calibration onto the transport that will fly it."""
+        """Push the panel's pacing and calibration onto the transport that will fly it.
+
+        The pacing keeps TeleopApp's commanded motion smooth on a real arm; the in-process simulator flies at its
+        own pace, since a picture is taken only once the arm has arrived and settled whatever the move's speed."""
         transport = self.robot.transport
-        for attribute, key in (("tool_offset",         "teleop_tool_offset"),
-                               ("max_joint_speed_deg", "teleop_speed_deg_s"),
-                               ("floor_seconds",       "teleop_move_seconds")):
+        pacing = () if transport.name == "sim" else (("max_joint_speed_deg", "teleop_speed_deg_s"),
+                                                     ("floor_seconds",       "teleop_move_seconds"))
+        for attribute, key in (("tool_offset", "teleop_tool_offset"), *pacing):
             if hasattr(transport, attribute):
                 setattr(transport, attribute, float(self.state.get(key, getattr(transport, attribute))))
 
@@ -1591,6 +1594,8 @@ def _make_runner(state, controller, plan, part, resume=""):
         dwell=float(state.get("ur5_dwell", 0.2)),
         save_images=bool(state.get("ur5_save_images", True)),
         min_sharpness=float(state.get("ur5_min_sharpness", 150.0)),
+        # A rendered view of a still arm is the same picture every time; only a real camera's retake can be sharper.
+        max_retakes=2 if getattr(controller.camera, "is_real", False) else 0,
         fabric_check=_fabric_check(state),
         min_coverage=float(state.get("ur5_min_coverage", 0.8)),
         video=bool(state.get("ur5_video", True)),

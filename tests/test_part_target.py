@@ -56,12 +56,13 @@ def test_the_parts_tour_checks_every_part_and_runs_one_session_per_part(tmp_path
 
     state = AppState(Camera(), StubRenderer())
     state.project_root = str(tmp_path)
-    for key, value in dict(teleop_pattern="parts", teleop_speed_deg_s=3000.0, teleop_move_seconds=0.01, teleop_splat_views=4,
-                           teleop_splat_layers=1, ur5_dwell=0.0, ur5_video=False, ur5_min_sharpness=0.0, ur5_min_coverage=0.0).items():
+    for key, value in dict(teleop_pattern="parts", teleop_splat_views=4, teleop_splat_layers=1,
+                           ur5_dwell=0.0, ur5_video=False, ur5_min_sharpness=0.0, ur5_min_coverage=0.0).items():
         setattr(state, key, value)
     controller = gui_ur5.UR5ModeController(state, None, None)
     try:
         assert controller.connect("sim", "sim")
+        controller.robot.transport.max_joint_speed_deg, controller.robot.transport.floor_seconds = 3000.0, 0.01
         controller.camera = robot_camera.RobotCamera(robot_camera.SyntheticCameraBackend(size=(160, 120)))
         controller.camera.start()
         assert controller.build_plan(), controller.status
@@ -95,4 +96,26 @@ def test_the_parts_tour_checks_every_part_and_runs_one_session_per_part(tmp_path
         controller.close()
         if controller.camera is not None:
             controller.camera.stop()
+        controller.robot.disconnect()
+
+
+def test_the_simulator_flies_at_its_own_pace_not_the_real_arms():
+    from app_state import AppState
+    from rendering import Camera
+
+    class StubRenderer:
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    state = AppState(Camera(), StubRenderer())
+    state.teleop_speed_deg_s, state.teleop_move_seconds = 12.0, 6.0
+    controller = gui_ur5.UR5ModeController(state, None, None)
+    try:
+        assert controller.connect("sim", "sim")
+        transport = controller.robot.transport
+        own = (transport.max_joint_speed_deg, transport.floor_seconds)
+        controller.apply_capture_settings()
+        assert (transport.max_joint_speed_deg, transport.floor_seconds) == own != (12.0, 6.0)
+    finally:
+        controller.close()
         controller.robot.disconnect()
