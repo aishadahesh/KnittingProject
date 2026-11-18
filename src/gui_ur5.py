@@ -2509,17 +2509,6 @@ def _draw_part_target(state, controller, busy):
         controller.relocate_fabric()
     if held:
         imgui.end_disabled()
-    on_sim = getattr(robot.transport, "name", "") == "sim"
-    if held or not on_sim or not _camera_ready(state, controller):
-        imgui.begin_disabled()
-    if imgui.button(f"Scan every part for splatting ({len(parts)} sessions, simulator)##fabric_scan_parts", (-1, 0)):
-        controller.scan_parts()
-    if held or not on_sim or not _camera_ready(state, controller):
-        imgui.end_disabled()
-    _help("Simulator only: each part in turn is targeted and photographed from a splat dome of tilted, turned views; "
-          "each part's pictures are one session in Splatting.")
-    if controller.centring and imgui.button("Stop moving##fabric_scan_parts_stop", (-1, 0)):
-        controller.stop_centring()
     turn, _ = workcell.carton_pose()
     fabric = workcell.cell()["fabric"]
     moved = np.array(workcell.fabric_center()[:2]) - np.array([np.mean(fabric["x"]), np.mean(fabric["y"])])
@@ -2654,6 +2643,20 @@ def _draw_capture_controls(state, controller):
         controller.pending_start = "capture"
     if not can_run:
         imgui.end_disabled()
+
+    parts = workcell.parts()
+    if getattr(robot.transport, "name", "") == "sim" and parts:
+        idle = robot.ready() and camera_ready and not controller.centring and not (controller.runner is not None and controller.runner.running)
+        if not idle:
+            imgui.begin_disabled()
+        if imgui.button(f"Scan every part {parts[0]['number']:02d}-{parts[-1]['number']:02d}: a splat dome over each red point##scan_parts", (-1, 0)):
+            controller.scan_parts()
+        if not idle:
+            imgui.end_disabled()
+        _help("Simulator only: parts are visited in number order; at each part's centre the camera circles and tilts round it. "
+              "Each part is its own session (ur5_<time>_partNN) for Splatting.")
+        if controller.centring and imgui.button("Stop scanning parts##scan_parts_stop", (-1, 0)):
+            controller.stop_centring()
 
     if controller.rehearsing:
         imgui.text_colored(COLOR_WARN, "Rehearsing on the virtual robot - the arm is not following")
