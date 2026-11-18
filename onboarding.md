@@ -61,7 +61,7 @@ These checks do not verify physical robot operation or CUDA training.
 | `src/scan_geometry.py`, `src/fabric_detector.py` | Reachability, collision checks, capture plans, and fabric/RGB view metrics |
 | `src/charuco.py`, `src/hand_eye.py`, `src/session_fit.py` | Board, mount, and lens calibration and camera fitting |
 | `src/workcell.py`, `config/workcell.json` | The measured table, carton and fabric the simulated cell is drawn from |
-| `src/fabric_parts.py`, `config/fabric_parts.json` | The fabric's 40 numbered parts, found in the carton photo by `scripts/map_fabric_parts.py`; on the simulator, Scan every part flies a splat dome over each into its own `robot_scans/ur5_<time>_partNN` session |
+| `src/fabric_parts.py`, `config/fabric_parts.json` | The fabric's 40 numbered parts, found in the carton photo by `scripts/map_fabric_parts.py`; the `parts` capture pattern checks and flies a splat dome over each in turn, one `robot_scans/ur5_<time>_partNN` session per part |
 | `src/fabric_relocate.py` | Re-locating a nudged carton from a few pictures (UR5 panel, Re-locate the fabric); its pose is `carton_pose` in `config/workcell.json` |
 | `src/gaussian_splatting.py`, `src/free_capture.py` | Dataset export, trainer processes, and handheld capture |
 | `src/scan_fit.py`, `src/lace_lattice.py`, `src/strand_equations.py` | Fabric and crochet geometry extraction and fitting |

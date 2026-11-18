@@ -18,6 +18,7 @@ inside three functions to dodge the cycle -- that is gone.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import json
 import re
@@ -138,6 +139,7 @@ HEIGHT_USE = {
     "sweep":   "The whole sweep is flown straight down at this height.",
     "centred": "The straight-down view is taken from this height; the tilted rings keep this distance to the fabric's middle.",
     "splat":   "The dome's nearest views keep this distance to the object under the camera; its first view is the camera's own position.",
+    "parts":   "Each part's dome keeps this distance to the part's centre.",
 }
 
 # The three ways this panel can reach an arm. Only one may be connected: a UR controller
@@ -173,6 +175,7 @@ PATTERN_FIELDS = {
     "taught": (),
     "orbit":  ("teleop_orbit_radius", "teleop_angles", "teleop_arc", "teleop_elevation", "teleop_rings", "teleop_max_rise"),
     "splat":  ("teleop_splat_layers", "teleop_splat_views", "teleop_rings", "teleop_max_tilt"),
+    "parts":  ("teleop_splat_layers", "teleop_splat_views", "teleop_rings", "teleop_max_tilt"),
     "spin":   ("teleop_angles",),
     "tilt":   ("teleop_angles", "teleop_view_radius"),
 }
@@ -203,6 +206,8 @@ PATTERN_BLURBS = {
               "is), then full rings tilted up to Max tilt, repeated at each distance - the nearest at the capture height and "
               "each further one half of it more; Distances 1 stays at that height. Views may take in the table, which a "
               "splat needs. Train it under 4 Results > Gaussian Splatting.",
+    "parts":  "For Gaussian Splatting of every part: the splat dome over each numbered part's centre (the red points), "
+              "parts 00 to 39 in order, one session per part (ur5_<time>_partNN).",
     "spin":   "Holds the camera still and turns it about its own axis.",
     "tilt":   "Holds one position and takes the scan angles from within a narrow cone.",
 }
@@ -270,6 +275,8 @@ class UR5ModeController:
         # or "" for none. The arm does not move while one is pending.
         self.pending_start = ""
         self.plan: scan_geometry.CapturePlan | None = None
+        # The parts tour's own plans, (part number, plan), that `plan` joins for drawing and checking.
+        self.tour: list[tuple[int, scan_geometry.CapturePlan]] = []
         self.plan_error = ""
         self.rehearse_index = -1
         self.rehearse_thread: threading.Thread | None = None
@@ -565,7 +572,7 @@ class UR5ModeController:
             self.status = f"No capture path: {self.plan_error}"
             return False
         try:
-            self.plan = scan_geometry.build_capture_plan(self.robot.refresh().joints, **_capture_settings(self.state))
+            self.plan, self.tour = _solve_capture(self.state, self.robot.refresh().joints)
             self.plan_error = ""
         except Exception as exc:
             self.plan = None
@@ -643,7 +650,7 @@ class UR5ModeController:
             self.status = self.state.scanner_status = f"Could not plan the scan: {result}"
             return
         self.apply_capture_settings()
-        self.runner = _make_runner(self.state, self, result)
+        self.runner = _make_runner(self.state, self, result, None)
         started = self.runner.start()
         self.status = self.state.scanner_status = "Scanner running" if started else self.runner.progress.status
 
@@ -668,7 +675,7 @@ class UR5ModeController:
             joints = (self.robot.refresh().joints if self.robot.transport.linked()
                       else list(self.state.get("ur5_home_joints") or ur5_robot.DEFAULT_HOME_JOINTS))
             try:
-                self.preview_plan = scan_geometry.build_capture_plan(joints, **_capture_settings(self.state))
+                self.preview_plan, _ = _solve_capture(self.state, joints)
                 self.preview_error = ""
             except Exception as exc:
                 self.preview_plan, self.preview_error = None, str(exc)
@@ -1148,41 +1155,29 @@ class UR5ModeController:
         self.status = (f"Part {number:02d} targeted: captures centre on ({centre[0]:.3f}, {centre[1]:.3f}), {z:.3f} m"
                        if number is not None else "No part targeted - captures centre on the fabric's middle")
 
-    def scan_parts(self) -> None:
-        """On the simulator only: a splat dome over every mapped part in turn, one session per part to splat."""
-        if getattr(self.robot.transport, "name", "") != "sim":
-            self.status = "Scanning every part is for the simulator: connect the Simulated UR5e first"
-            return
-        self._on_worker(self._scan_parts_loop)
+    def run_tour(self) -> None:
+        """Fly the checked parts tour: each part's dome in turn, one session per part to splat."""
+        self._on_worker(self._tour_loop)
 
-    def _scan_parts_loop(self) -> None:
-        stop = self._centring_stop
-        numbers = [part["number"] for part in workcell.parts()]
-        self.state.teleop_pattern = "splat"
-        scanned, skipped = [], []
-        for position, number in enumerate(numbers, 1):
-            if stop.is_set():
-                break
-            self.status = f"Part {number:02d} ({position} of {len(numbers)}): planning its splat views"
-            self.target_part(number)
-            planner = self.plan_thread
-            if planner is not None:
-                planner.join()
-            if self.plan is None or not self.plan.clear:
-                skipped.append(number)
-                continue
-            self.runner = _make_runner(self.state, self, self.plan)
+    def _tour_loop(self) -> None:
+        """Each part's plan starts where the previous one ended, so a part that does not finish ends the tour:
+        flying the next one from anywhere else would be a move Check never saw."""
+        stop, tour = self._centring_stop, list(self.tour)
+        scanned = 0
+        for number, plan in tour:
+            self.runner = _make_runner(self.state, self, plan, number)
             if not self.runner.start():
-                skipped.append(number)
-                continue
+                break
             while self.runner.running:
                 if stop.is_set():
                     self.runner.stop()
                 self.runner.wait(0.2)
-            scanned.append(number)
-        self.status = (f"Scanned {len(scanned)} of {len(numbers)} parts, one session each in robot_scans"
-                       + (f"; skipped {', '.join(f'{n:02d}' for n in skipped)} (no clear path)" if skipped else "")
-                       + ("; stopped" if stop.is_set() else ""))
+            if not self.runner.progress.status.startswith("Scan finished"):
+                break
+            scanned += 1
+        self.plan = None
+        self.status = (f"Scanned {scanned} of {len(tour)} parts, one session each in robot_scans"
+                       + ("" if scanned == len(tour) else f" - ended at part {tour[scanned][0]:02d}: {self.runner.progress.status}; Check again to go on"))
 
     def relocate_fabric(self) -> None:
         """Find where the carton lies now from a few pictures, instead of mapping the fabric again."""
@@ -1557,7 +1552,7 @@ def scan_plan_inputs(state):
     return joints, settings
 
 
-def _make_runner(state, controller, plan):
+def _make_runner(state, controller, plan, part):
     """Assembles a run around one plan, snapshotting everything it must not read live."""
     storage = scanner_core._scanner_storage(state)
     signature = ""
@@ -1571,7 +1566,6 @@ def _make_runner(state, controller, plan):
     # Clamped like every other capture path. This one derived its height with
     # no bounds at all, so an out-of-range width reached the camera unchecked.
     capture_width, capture_height = clamp_capture_size(state.get("ur5_capture_width", 1280))
-    part = state.get("teleop_fabric_part")
     return ur5_scan.RealScanRunner(
         controller.robot,
         controller.camera,
@@ -2162,6 +2156,25 @@ def _capture_settings(state) -> dict:
         subject_xy        = _part_subject(state))
 
 
+def _solve_capture(state, joints):
+    """The panel's capture plan from `joints`, and for the parts tour each part's own plan, chained from the last."""
+    settings = _capture_settings(state)
+    if settings["pattern"] != "parts":
+        return scan_geometry.build_capture_plan(joints, **settings), []
+    tour = []
+    for part in workcell.parts():
+        x, y, z = part["centre"]
+        plan = scan_geometry.build_capture_plan(joints, **{**settings, "pattern": "splat", "subject_xy": (x, y), "fabric_z": z,
+                                                           "fabric_outline": [[cx, cy, z] for cx, cy in workcell.fabric_corners()]})
+        tour.append((part["number"], plan))
+        joints = plan.viewpoints[-1].config
+    plans = [plan for _, plan in tour]
+    joined = dataclasses.replace(plans[0], pattern="parts", poses=np.concatenate([plan.poses for plan in plans]),
+                                 **{name: sum((getattr(plan, name) for plan in plans), [])
+                                    for name in ("view_names", "station_ids", "station_cells", "viewpoints", "skipped")})
+    return joined, tour
+
+
 def _part_subject(state):
     """The targeted fabric part's centre (x, y) - what captures centre on - or None for the outline's middle."""
     centre = workcell.part_centre(state.get("teleop_fabric_part"))
@@ -2644,19 +2657,8 @@ def _draw_capture_controls(state, controller):
     if not can_run:
         imgui.end_disabled()
 
-    parts = workcell.parts()
-    if getattr(robot.transport, "name", "") == "sim" and parts:
-        idle = robot.ready() and camera_ready and not controller.centring and not (controller.runner is not None and controller.runner.running)
-        if not idle:
-            imgui.begin_disabled()
-        if imgui.button(f"Scan every part {parts[0]['number']:02d}-{parts[-1]['number']:02d}: a splat dome over each red point##scan_parts", (-1, 0)):
-            controller.scan_parts()
-        if not idle:
-            imgui.end_disabled()
-        _help("Simulator only: parts are visited in number order; at each part's centre the camera circles and tilts round it. "
-              "Each part is its own session (ur5_<time>_partNN) for Splatting.")
-        if controller.centring and imgui.button("Stop scanning parts##scan_parts_stop", (-1, 0)):
-            controller.stop_centring()
+    if controller.centring and controller.tour and imgui.button("Stop the parts tour##tour_stop", (-1, 0)):
+        controller.stop_centring()
 
     if controller.rehearsing:
         imgui.text_colored(COLOR_WARN, "Rehearsing on the virtual robot - the arm is not following")
@@ -2897,7 +2899,10 @@ def _start_run(state, controller, which):
         if plan is None:
             raise RuntimeError("no checked capture path")
         controller.apply_capture_settings()
-        controller.runner = _make_runner(state, controller, plan)
+        if plan.pattern == "parts":
+            controller.run_tour()
+            return
+        controller.runner = _make_runner(state, controller, plan, state.get("teleop_fabric_part"))
     except Exception as exc:
         controller.status = f"Could not start: {exc}"
         return
