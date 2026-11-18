@@ -3047,7 +3047,7 @@ def _draw_splatting_body(state, controller):
         imgui.same_line()
         if imgui.small_button("Train again##splat_retrain"):
             flow["train"]()
-        _help("Trains the same dataset afresh. To change Object only, re-export under Advanced; the Train step then reopens by itself.")
+        _help("Trains the same dataset afresh. Changing Object only under Advanced reopens the Export step.")
     elif nxt["state"] == "busy":
         imgui.progress_bar(-1.0 * time.time(), imgui.ImVec2(-1, 0), nxt["busy_text"])
         if nxt.get("stop"):
@@ -3210,6 +3210,8 @@ def _splat_flow(state, controller, session_id, folder, records) -> dict:
         wanted = "ChArUco" if on_board else "forward kinematics" if older_than_calibration else "calibration"
         if dataset is None or wanted not in _dataset_pose_source(dataset) or Path(dataset.root).parent != folder:
             dataset = _session_dataset(folder, session_id, wanted)
+        if dataset is not None and not on_board and _dataset_object_only(dataset) != _object_only_choice(controller, session_id, records):
+            dataset = None
     if dataset is not None and dataset.image_count <= 0:
         dataset = None
     output_dir = Path(dataset.root).parent / Path(dataset.root).name.replace("dataset", "output") if dataset is not None else None

@@ -85,3 +85,42 @@ def test_object_only_is_guessed_for_a_small_dark_thing_and_not_for_a_light_cloth
     controller = SimpleNamespace()
     assert not gui_ur5._object_only_choice(controller, "light_cloth", records("cloth", corners))
     assert gui_ur5._object_only_choice(controller, "dark_nut", records("nut", nut))
+
+
+def test_a_dataset_exported_with_the_other_object_only_choice_is_exported_again(tmp_path):
+    import json
+
+    from PIL import Image
+
+    import gui_ur5
+    from app_state import AppState
+    from rendering import Camera
+
+    class StubRenderer:
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    state = AppState(Camera(), StubRenderer())
+    state.project_root = str(tmp_path)
+    folder = tmp_path / "robot_scans" / "ur5_20990101_000000_part00"
+    (folder / "splat_dataset").mkdir(parents=True)
+    records = []
+    for index in range(5):
+        path = folder / f"ur5_{index + 1:04d}.png"
+        Image.fromarray(np.full((120, 160, 3), 220, dtype=np.uint8)).save(path)
+        records.append({"path": str(path), "actual_tcp_pose": [0.0, 0.5, 0.1, 3.14, 0.0, 0.0]})
+    controller = gui_ur5.UR5ModeController(state, None, None)
+
+    def export_step(object_only):
+        (folder / "splat_dataset" / "transforms.json").write_text(json.dumps(
+            {"pose_source": "robot TCP poses with the measured hand-eye calibration", "object_only": object_only,
+             "frames": [{"file_path": "images/a.png"}]}))
+        controller.dataset = None
+        flow = gui_ur5._splat_flow(state, controller, folder.name, folder, records)
+        return next(step["state"] for step in flow["steps"] if step["name"] == "Export dataset")
+
+    try:
+        assert export_step(object_only=True) == "next"
+        assert export_step(object_only=False) == "done"
+    finally:
+        controller.close()
