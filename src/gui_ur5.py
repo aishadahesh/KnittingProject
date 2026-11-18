@@ -2144,8 +2144,13 @@ def lens_fov(state) -> float:
 
 
 def _capture_settings(state) -> dict:
-    """The panel's fields as build_capture_plan's arguments, which is where the two meet."""
-    corners = [list(corner) for corner in state.get("teleop_fabric_corners", [])]
+    """The panel's fields as build_capture_plan's arguments, which is where the two meet.
+
+    A targeted fabric part brings the measured cell's height and outline (config/workcell.json) with its centre,
+    as the parts tour does: the panel's own fabric plane and corners may be from another fabric or another day."""
+    part = workcell.part_centre(state.get("teleop_fabric_part"))
+    corners = ([list(corner) for corner in state.get("teleop_fabric_corners", [])] if part is None
+               else [[float(x), float(y), part[2]] for x, y in workcell.fabric_corners()])
     return dict(
         pattern           = str(state.get("teleop_pattern", "orbit")),
         count             = int(state.get("teleop_angles", 6)),
@@ -2163,7 +2168,7 @@ def _capture_settings(state) -> dict:
         grid_cols         = int(state.get("teleop_grid_cols", 3)),
         camera_height     = float(state.get("teleop_camera_height", 0.07)),
         taught            = list(state.get("teleop_taught_views", [])),
-        fabric_z          = _measured_fabric_z(state),
+        fabric_z          = _measured_fabric_z(state) if part is None else part[2],
         fabric_outline    = corners,
         lens_hfov_deg     = lens_fov(state),
         grid_overlap      = float(state.get("teleop_grid_overlap", 0.3)),
@@ -2174,7 +2179,7 @@ def _capture_settings(state) -> dict:
         grid_overview_joints = state.get("teleop_overview_joints"),
         splat_views_per_ring = int(state.get("teleop_splat_views", 12)),
         splat_layers      = int(state.get("teleop_splat_layers", 2)),
-        subject_xy        = _part_subject(state))
+        subject_xy        = None if part is None else [float(part[0]), float(part[1])])
 
 
 def _solve_capture(state, joints, real: bool):
@@ -2208,12 +2213,6 @@ def _solve_capture(state, joints, real: bool):
 
 def _part_tag(number) -> str:
     return f"_part{number:02d}"
-
-
-def _part_subject(state):
-    """The targeted fabric part's centre (x, y) - what captures centre on - or None for the outline's middle."""
-    centre = workcell.part_centre(state.get("teleop_fabric_part"))
-    return None if centre is None else [float(centre[0]), float(centre[1])]
 
 
 def _draw_field(state, key):
