@@ -56,3 +56,32 @@ def test_floaters_and_invisible_blobs_are_cleaned_away(tmp_path):
     cleaned = gaussian_splatting.load_splat_ply(tmp_path / "clean.ply")
     assert cleaned["count"] == dropped["kept"]
     assert cleaned["positions"][:, 0].max() < 0.2
+
+
+def test_object_only_is_guessed_for_a_small_dark_thing_and_not_for_a_light_cloth(tmp_path):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    import gui_ur5
+
+    def records(name, draw):
+        out = []
+        for index in range(5):
+            image = np.full((120, 160), 220, dtype=np.uint8)
+            draw(image)
+            path = tmp_path / f"{name}_{index}.png"
+            Image.fromarray(image).save(path)
+            out.append({"path": str(path)})
+        return out
+
+    def corners(image):
+        image[:4, :8] = 0
+        image[-4:, -8:] = 0
+
+    def nut(image):
+        image[50:70, 70:90] = 10
+
+    controller = SimpleNamespace()
+    assert not gui_ur5._object_only_choice(controller, "light_cloth", records("cloth", corners))
+    assert gui_ur5._object_only_choice(controller, "dark_nut", records("nut", nut))

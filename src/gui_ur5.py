@@ -3507,8 +3507,10 @@ def _object_only_choice(controller, session_id: str, records) -> bool:
             with Image.open(path) as image:
                 grey = np.asarray(image.convert("L"))
             ys, xs = np.nonzero(grey < gaussian_splatting.OBJECT_MAX_GREY)
-            spreads.append((xs.max() - xs.min()) * (ys.max() - ys.min()) / grey.size if len(xs) > 100 else 0.0)
-        # One nut's dark pixels sit in a patch a fifth of the frame; a knit's dark holes span all of it.
+            if len(xs) > 100:
+                spreads.append((xs.max() - xs.min()) * (ys.max() - ys.min()) / grey.size)
+        # One nut's dark pixels sit in a patch a fifth of the frame; a knit's dark holes span all of it. A frame
+        # with nothing dark in it - a light cloth - has no object to keep, and does not count for one.
         return bool(spreads) and float(np.median(spreads)) < 0.5
 
     return bool(gui_captures.every(("object_only_guess", session_id), looks_like_one_object, 600.0))
