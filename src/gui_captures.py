@@ -56,7 +56,7 @@ DETAILS = (
 
 def gallery(controller) -> SimpleNamespace:
     if not hasattr(controller, "gallery"):
-        controller.gallery = SimpleNamespace(session="", records=[], index=0, textures={}, show_detected=True,
+        controller.gallery = SimpleNamespace(session="", followed="", records=[], index=0, textures={}, show_detected=True,
                                              preview=None, preview_covered=None, splat=None, splat_path="",
                                              splat_view=(0.0, 60.0, 1.0), splat_texture=None, splat_size=(0, 0), splat_object_only=False,
                                              splat_pan=(0.0, 0.0), splat_dragging=False, splat_shown=None, splat_fine=None,
@@ -259,22 +259,24 @@ def draw_viewpoint_sketch(records, index: int) -> None:
 
 
 def draw_captures_section(state, controller, header: str) -> None:
-    if not imgui.collapsing_header(header, imgui.TreeNodeFlags_.default_open):
-        return
     view = gallery(controller)
     root = Path(state.project_root) / "robot_scans"
     names = every(("sessions", str(root)), lambda: sessions(root))
+    runner = controller.runner
+    if (runner is not None and runner.session_id and not runner.running and runner.session_id in names
+            and view.followed != runner.session_id):
+        view.followed = runner.session_id
+        _select_session(controller, root, runner.session_id)
+        state.swatch_session_id = view.session
+        state.save_active_swatch()
+    if not imgui.collapsing_header(header, imgui.TreeNodeFlags_.default_open):
+        return
     swatch_key = (int(state.get("scanner_selected_row", 0)), int(state.get("scanner_selected_col", 0)))
     if getattr(view, "swatch_key", None) != swatch_key:
         view.swatch_key = swatch_key
         swatch_sess = str(state.get("swatch_session_id", ""))
         if swatch_sess and swatch_sess in names and view.session != swatch_sess:
             _select_session(controller, root, swatch_sess)
-    runner = controller.runner
-    if runner is not None and runner.session_id and not runner.running and runner.session_id in names and view.session != runner.session_id:
-        _select_session(controller, root, runner.session_id)
-        state.swatch_session_id = view.session
-        state.save_active_swatch()
     if not names:
         imgui.text_disabled("No scan sessions yet.")
         return

@@ -1148,6 +1148,42 @@ class UR5ModeController:
         self.status = (f"Part {number:02d} targeted: captures centre on ({centre[0]:.3f}, {centre[1]:.3f}), {z:.3f} m"
                        if number is not None else "No part targeted - captures centre on the fabric's middle")
 
+    def scan_parts(self) -> None:
+        """On the simulator only: a splat dome over every mapped part in turn, one session per part to splat."""
+        if getattr(self.robot.transport, "name", "") != "sim":
+            self.status = "Scanning every part is for the simulator: connect the Simulated UR5e first"
+            return
+        self._on_worker(self._scan_parts_loop)
+
+    def _scan_parts_loop(self) -> None:
+        stop = self._centring_stop
+        numbers = [part["number"] for part in workcell.parts()]
+        self.state.teleop_pattern = "splat"
+        scanned, skipped = [], []
+        for position, number in enumerate(numbers, 1):
+            if stop.is_set():
+                break
+            self.status = f"Part {number:02d} ({position} of {len(numbers)}): planning its splat views"
+            self.target_part(number)
+            planner = self.plan_thread
+            if planner is not None:
+                planner.join()
+            if self.plan is None or not self.plan.clear:
+                skipped.append(number)
+                continue
+            self.runner = _make_runner(self.state, self, self.plan)
+            if not self.runner.start():
+                skipped.append(number)
+                continue
+            while self.runner.running:
+                if stop.is_set():
+                    self.runner.stop()
+                self.runner.wait(0.2)
+            scanned.append(number)
+        self.status = (f"Scanned {len(scanned)} of {len(numbers)} parts, one session each in robot_scans"
+                       + (f"; skipped {', '.join(f'{n:02d}' for n in skipped)} (no clear path)" if skipped else "")
+                       + ("; stopped" if stop.is_set() else ""))
+
     def relocate_fabric(self) -> None:
         """Find where the carton lies now from a few pictures, instead of mapping the fabric again."""
         if self.camera is None or not self.camera.running:
@@ -1535,12 +1571,14 @@ def _make_runner(state, controller, plan):
     # Clamped like every other capture path. This one derived its height with
     # no bounds at all, so an out-of-range width reached the camera unchecked.
     capture_width, capture_height = clamp_capture_size(state.get("ur5_capture_width", 1280))
+    part = state.get("teleop_fabric_part")
     return ur5_scan.RealScanRunner(
         controller.robot,
         controller.camera,
         plan,
         storage,
         output_root=Path(state.project_root) / "robot_scans",
+        session_tag="" if part is None else f"_part{part:02d}",
         pattern_signature=signature,
         settings_snapshot={
             **settings,
@@ -2471,6 +2509,17 @@ def _draw_part_target(state, controller, busy):
         controller.relocate_fabric()
     if held:
         imgui.end_disabled()
+    on_sim = getattr(robot.transport, "name", "") == "sim"
+    if held or not on_sim or not _camera_ready(state, controller):
+        imgui.begin_disabled()
+    if imgui.button(f"Scan every part for splatting ({len(parts)} sessions, simulator)##fabric_scan_parts", (-1, 0)):
+        controller.scan_parts()
+    if held or not on_sim or not _camera_ready(state, controller):
+        imgui.end_disabled()
+    _help("Simulator only: each part in turn is targeted and photographed from a splat dome of tilted, turned views; "
+          "each part's pictures are one session in Splatting.")
+    if controller.centring and imgui.button("Stop moving##fabric_scan_parts_stop", (-1, 0)):
+        controller.stop_centring()
     turn, _ = workcell.carton_pose()
     fabric = workcell.cell()["fabric"]
     moved = np.array(workcell.fabric_center()[:2]) - np.array([np.mean(fabric["x"]), np.mean(fabric["y"])])
@@ -2931,7 +2980,7 @@ def _draw_splatting_body(state, controller):
     frame, so the list is right after a restart too."""
     runner = controller.runner
     shown = gui_captures.gallery(controller)
-    session_id, records = ((runner.session_id, runner.capture_records) if runner is not None and runner.capture_records
+    session_id, records = ((runner.session_id, runner.capture_records) if runner is not None and runner.running
                            else (shown.session, shown.records))
     scans = Path(state.project_root) / "robot_scans"
     folder = scans / session_id if session_id else None

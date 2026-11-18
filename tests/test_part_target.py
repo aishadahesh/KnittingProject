@@ -34,3 +34,43 @@ def test_every_pattern_centres_on_the_targeted_part(pattern):
 
 def test_no_target_leaves_the_subject_to_the_outline():
     assert gui_ur5._part_subject(_State()) is None
+
+
+
+def test_scanning_every_part_runs_one_session_per_part_on_the_simulator(tmp_path, monkeypatch):
+    from app_state import AppState
+    from rendering import Camera
+    import robot_camera
+
+    two = workcell.parts()[:2]
+    if len(two) < 2:
+        pytest.skip("no fabric parts mapped")
+    monkeypatch.setattr(workcell, "parts", lambda: two)
+
+    class StubRenderer:
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    state = AppState(Camera(), StubRenderer())
+    state.project_root = str(tmp_path)
+    for key, value in dict(teleop_speed_deg_s=3000.0, teleop_move_seconds=0.01, teleop_splat_views=4, teleop_splat_layers=1,
+                           ur5_dwell=0.0, ur5_video=False, ur5_min_sharpness=0.0, ur5_min_coverage=0.0).items():
+        setattr(state, key, value)
+    controller = gui_ur5.UR5ModeController(state, None, None)
+    try:
+        assert controller.connect("sim", "sim")
+        controller.camera = robot_camera.RobotCamera(robot_camera.SyntheticCameraBackend(size=(160, 120)))
+        controller.camera.start()
+        controller.scan_parts()
+        controller.centring_thread.join(timeout=120)
+        assert not controller.centring, controller.status
+        assert controller.status.startswith("Scanned 2 of 2 parts"), controller.status
+        sessions = sorted(path for path in (tmp_path / "robot_scans").iterdir() if path.is_dir())
+        assert [path.name[-6:] for path in sessions] == [f"part{part['number']:02d}" for part in two]
+        assert all(list(path.glob("*.json")) for path in sessions)
+        assert state.get("teleop_pattern") == "splat"
+    finally:
+        controller.close()
+        if controller.camera is not None:
+            controller.camera.stop()
+        controller.robot.disconnect()

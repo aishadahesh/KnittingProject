@@ -243,6 +243,7 @@ class RealScanRunner:
         storage=None,
         *,
         output_root: str | Path = "robot_scans",
+        session_tag: str = "",
         pattern_signature: str = "",
         settings_snapshot: dict[str, Any] | None = None,
         estimated_cell_colors=None,
@@ -275,6 +276,7 @@ class RealScanRunner:
         self.fabric_check = fabric_check
         self.min_coverage = float(min_coverage)
 
+        self.session_tag = str(session_tag)
         self.session_id = ""
         self.output_dir = Path(output_root)
         self.capture_records: list[dict[str, Any]] = []
@@ -354,7 +356,7 @@ class RealScanRunner:
             self._set(status="Cannot start: " + "; ".join(issues), error="; ".join(issues))
             return False
 
-        self.session_id = time.strftime("ur5_%Y%m%d_%H%M%S")
+        self.session_id = time.strftime("ur5_%Y%m%d_%H%M%S") + self.session_tag
         self.output_dir = Path(self.output_dir) / self.session_id
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.capture_records = []

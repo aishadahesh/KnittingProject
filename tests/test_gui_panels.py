@@ -16,6 +16,7 @@ the static checks in test_gui_structure.py.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -457,3 +458,28 @@ def test_a_finished_photo_fit_gives_edit_mode_the_learned_stitch(imgui_context, 
     assert vertices > 0 and len(app_state.renderer.meshes) > 0
     app_state.undo_last()
     assert not app_state.crochet_parameters().templates
+
+
+def test_a_finished_run_selects_its_session_once_then_any_session_can_be_chosen(imgui_context, state):
+    import gui_captures
+
+    app_state, _ = state
+    root = Path(app_state.project_root) / "robot_scans"
+    for name in ("ur5_1_part00", "ur5_2_part02"):
+        (root / name).mkdir(parents=True)
+    gui_captures._listings.clear()
+    controller = SimpleNamespace(runner=SimpleNamespace(session_id="ur5_2_part02", running=False))
+
+    def frame():
+        imgui.new_frame()
+        imgui.begin("captures")
+        gui_captures.draw_captures_section(app_state, controller, "Captures")
+        imgui.end()
+        imgui.render()
+
+    frame()
+    view = gui_captures.gallery(controller)
+    assert view.session == "ur5_2_part02"
+    gui_captures._select_session(controller, root, "ur5_1_part00")
+    frame()
+    assert view.session == "ur5_1_part00"
