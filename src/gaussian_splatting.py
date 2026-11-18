@@ -484,7 +484,7 @@ def object_only_image(source: Path, target: Path, mirrored: bool = False) -> flo
 
 
 def write_target_seed(target: np.ndarray, path: Path, camera_centres, spacing_m: float = 0.0005, surface: bool = True) -> int:
-    """Starting points for a splat of one object: a ball of dark points at the calibrated target and
+    """Starting points for a splat: a ball of dark points at the target (the scanned subject) and
     a light disc of the surface it sits on, out to where the farthest camera could see.
 
     The target the calibration fitted is the object's visible centre, so the surface is put a little
@@ -711,7 +711,9 @@ def export_dataset(
         middle = np.mean(centres, axis=0)
         seed = write_target_seed(np.array([middle[0], middle[1], 0.004]), output_dir / SEED_PLY_NAME, centres)
     elif calibration is not None:
-        seed = write_target_seed(np.asarray(calibration["target"], dtype=float), output_dir / SEED_PLY_NAME,
+        subjects = [capture["capture_subject"] for capture in captures if capture.get("capture_subject") is not None]
+        target = np.mean(np.asarray(subjects, dtype=float), axis=0) if subjects else np.asarray(calibration["target"], dtype=float)
+        seed = write_target_seed(target, output_dir / SEED_PLY_NAME,
                                  [np.array(frame["transform_matrix"])[:3, 3] for frame in frames], surface=not object_only)
     else:
         seed = write_fabric_seed(captures, output_dir / SEED_PLY_NAME, fov_degrees, image_turn)

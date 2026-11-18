@@ -88,11 +88,16 @@ def lens_fov(fallback_deg: float) -> float:
     return float(fallback_deg) if measured is None else float(measured["fov_degrees"])
 
 
-def lens_offset(tool_point: float) -> float:
-    """Flange to lens along the tool axis (m): the controller tool point the mount was calibrated from, plus the
-    calibrated mount's reach past it. The mount's ~1 deg tilt and sub-millimetre sideways offset are left out."""
+def mount_reach() -> float:
+    """How far past the controller tool point the calibrated lens sits along the tool axis (m). The mount's
+    ~1 deg tilt and sub-millimetre sideways offset are left out."""
     calibration = load_calibration()
-    return float(tool_point) + (0.0 if calibration is None else float(calibration["translation"][2]))
+    return 0.0 if calibration is None else float(calibration["translation"][2])
+
+
+def lens_offset(tool_point: float) -> float:
+    """Flange to lens along the tool axis (m): the controller tool point the mount was calibrated from, plus the mount's reach."""
+    return float(tool_point) + mount_reach()
 
 
 def intrinsics_for(width: int, height: int, measured: dict) -> dict:

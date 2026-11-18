@@ -32,6 +32,7 @@ from PIL import Image
 
 import fabric_detector
 import free_capture
+import hand_eye
 import robot_camera
 import scan_geometry
 import ur5_robot
@@ -616,7 +617,7 @@ class RealScanRunner:
             "robot_ip": str(self.robot.ip),
             "robot_transport": str(getattr(self.robot.transport, "name", "")),
             "robot_is_real": bool(self.robot.is_real),
-            "target_position": [float(v) for v in pose[:6]],
+            "target_position": [*map(float, scan_geometry.flange_for_grasp(pose[:3], pose[3:6], hand_eye.mount_reach())), *map(float, pose[3:6])],
             "actual_tcp_pose": actual_pose,
             "lighting_condition": self.lighting_condition,
             "capture_mode": "real_camera",

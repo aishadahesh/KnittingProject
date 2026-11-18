@@ -5,7 +5,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import gaussian_splatting
 import gui_ur5
+import hand_eye
 import scan_geometry
 import ur5_robot
 import ur5_scan
@@ -49,6 +51,8 @@ def test_the_parts_tour_checks_every_part_and_runs_one_session_per_part(tmp_path
     if len(two) < 2:
         pytest.skip("no fabric parts mapped")
     monkeypatch.setattr(workcell, "parts", lambda: two)
+    hand_eye.save_calibration({"rotvec": [0.0, 0.0, 0.0], "translation": [0.0, 0.0, 0.02], "target": [-0.14, 0.56, 0.07],
+                               "fov_degrees": 40.0, "rms_px": 2.0, "pictures_used": 30}, tmp_path / "no_mount.json")
 
     class StubRenderer:
         def __getattr__(self, name):
@@ -76,6 +80,12 @@ def test_the_parts_tour_checks_every_part_and_runs_one_session_per_part(tmp_path
         sessions = sorted(path for path in (tmp_path / "robot_scans").iterdir() if path.is_dir())
         assert [path.name[-6:] for path in sessions] == [f"part{part['number']:02d}" for part in two]
         assert all(list(path.glob("*.json")) for path in sessions)
+        first = ur5_scan.saved_captures(sessions[0])
+        assert all(hand_eye.arm_pose(record) == record["actual_tcp_pose"][:6] for record in first)
+        dataset = gaussian_splatting.export_dataset(first, tmp_path / "ds", calibration=hand_eye.load_calibration(), copy_images=False)
+        assert not any("far from" in warning for warning in dataset.warnings)
+        seed = gaussian_splatting.load_splat_ply(dataset.root / gaussian_splatting.SEED_PLY_NAME)["positions"]
+        assert np.median(seed, axis=0)[:2] == pytest.approx(two[0]["centre"][:2], abs=0.003)
 
         stopped = sessions[1]
         views = [record["capture_view"] for record in ur5_scan.saved_captures(stopped)]

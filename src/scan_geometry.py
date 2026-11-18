@@ -238,7 +238,7 @@ class CapturePlan:
     """The four fields RealScanRunner reads, plus what the panel needs to draw and report.
 
     The runner touches only `configs`, `view_names`, `station_ids` and `station_cells`;
-    `poses` is the tool pose each configuration puts the camera at, kept for the capture
+    `poses` is the lens pose each configuration puts the camera at, kept for the capture
     records, and the rest is for the preview and the status rows.
     """
 
