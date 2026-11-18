@@ -1040,8 +1040,9 @@ QUICK_FILL_PX = 6
 _PLY_TYPES = {"float": "<f4", "float32": "<f4", "double": "<f8", "uchar": "u1", "uint8": "u1", "int": "<i4", "int32": "<i4"}
 
 
-def load_splat_ply(path) -> dict[str, np.ndarray]:
-    """A Gaussian-splat PLY (the 3DGS layout nerfstudio and gsplat export) as positions, colours and opacities."""
+def load_splat_ply(path, thin: bool = True) -> dict[str, np.ndarray]:
+    """A Gaussian-splat PLY (the 3DGS layout nerfstudio and gsplat export) as positions, colours and opacities,
+    thinned at random to VIEWER_MAX_POINTS unless `thin` is False."""
     with open(path, "rb") as handle:
         header, properties, count = [], [], 0
         while True:
@@ -1084,7 +1085,7 @@ def load_splat_ply(path) -> dict[str, np.ndarray]:
     splat = {"positions": positions, "colours": colours.astype(np.float32), "opacity": np.asarray(opacity, dtype=np.float32),
              "radius": np.asarray(radius, dtype=np.float32), "sigma": np.asarray(sigma, dtype=np.float32),
              "scales": scales, "quaternion": quaternion, "count": int(count), "table": table}
-    if count > VIEWER_MAX_POINTS:
+    if thin and count > VIEWER_MAX_POINTS:
         keep = np.random.default_rng(0).choice(count, VIEWER_MAX_POINTS, replace=False)
         splat.update({key: splat[key][keep] for key in ("positions", "colours", "opacity", "radius", "sigma", "scales", "quaternion")})
         splat["table"] = table[keep]
@@ -1159,15 +1160,38 @@ def clean_splat(source, target, object_only: bool = True) -> dict[str, int]:
     else:
         detached = 0
 
-    kept = table[keep]
+    write_splat_table(table[keep], target)
+    return {"kept": int(keep.sum()), "invisible": invisible, "dark": dark, "detached": detached, "total": int(len(table))}
+
+
+def crop_splat(source, target, outline_xy, parser: dict) -> dict[str, int]:
+    """`source` PLY cut down to the Gaussians over `outline_xy`, written to `target`.
+
+    `outline_xy` is a convex polygon in the robot base frame (m). `parser` is the run's
+    dataparser_transforms.json, which took that frame to the splat's: p_splat = scale * (R p + t)."""
+    splat = load_splat_ply(source, thin=False)
+    move = np.asarray(parser["transform"], dtype=float)
+    world = (splat["positions"] / float(parser["scale"]) - move[:, 3]) @ move[:, :3]
+    corners = np.asarray(outline_xy, dtype=float)
+    edges = np.roll(corners, -1, axis=0) - corners
+    offsets = world[:, None, :2] - corners[None]
+    sides = edges[None, :, 0] * offsets[..., 1] - edges[None, :, 1] * offsets[..., 0]
+    inside = np.all(sides >= 0.0, axis=1) | np.all(sides <= 0.0, axis=1)
+    if not inside.any():
+        raise RuntimeError("no Gaussian lies over the part")
+    write_splat_table(splat["table"][inside], target)
+    return {"kept": int(inside.sum()), "total": splat["count"]}
+
+
+def write_splat_table(table: np.ndarray, target) -> None:
+    """A splat's PLY rows (load_splat_ply's "table") written as a binary PLY."""
     kinds = {"<f4": "float", "<f8": "double", "u1": "uchar", "<i4": "int"}
-    header = ("ply\nformat binary_little_endian 1.0\n" + f"element vertex {len(kept)}\n"
-              + "".join(f"property {kinds.get(kept.dtype[name].str.replace('|', ''), 'float')} {name}\n" for name in kept.dtype.names)
+    header = ("ply\nformat binary_little_endian 1.0\n" + f"element vertex {len(table)}\n"
+              + "".join(f"property {kinds.get(table.dtype[name].str.replace('|', ''), 'float')} {name}\n" for name in table.dtype.names)
               + "end_header\n")
     with open(target, "wb") as handle:
         handle.write(header.encode("ascii"))
-        kept.tofile(handle)
-    return {"kept": int(len(kept)), "invisible": invisible, "dark": dark, "detached": detached, "total": int(len(table))}
+        table.tofile(handle)
 
 
 def orbit_frame(points):

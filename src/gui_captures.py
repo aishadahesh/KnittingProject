@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import json
+import re
 import threading
 import time
 from pathlib import Path, PureWindowsPath
@@ -25,6 +26,7 @@ import hand_eye
 import paths
 import scan_geometry
 import splat_gl
+import workcell
 from rendering import draw_fitted_texture, upload_rgb_texture
 
 COLOR_OK = (0.25, 0.80, 0.40, 1.0)
@@ -61,7 +63,7 @@ def gallery(controller) -> SimpleNamespace:
                                              preview=None, preview_covered=None, splat=None, splat_path="",
                                              splat_view=(0.0, 60.0, 1.0), splat_texture=None, splat_size=(0, 0), splat_object_only=False,
                                              splat_pan=(0.0, 0.0), splat_dragging=False, splat_shown=None, splat_fine=None,
-                                             splat_worker=None, splat_result=None, splat_rested_at=0.0, splat_loader=None, splat_cleaner=None,
+                                             splat_worker=None, splat_result=None, splat_rested_at=0.0, splat_loader=None, splat_job=None,
                                              preview_job=None, preview_ready=None)
     return controller.gallery
 
@@ -515,26 +517,50 @@ def draw_splat_viewer(controller, artifacts) -> None:
     imgui.text_colored(COLOR_OK, f"Splat: {plys[0].name}, {view.splat['count']:,} Gaussians"
                                  + (f" (drawing {len(view.splat['positions']):,})" if view.splat["count"] > len(view.splat["positions"]) else ""))
     object_only = bool(getattr(view, "splat_object_only", False))
-    if not plys[0].name.endswith("_clean.ply"):
+    source = plys[0]
+    output = next((parent for parent in source.parents if parent.name.startswith("splat_output")), None)
+    part = re.search(r"_part(\d+)$", output.parent.name) if output is not None and "_part" not in source.stem else None
+    if view.splat_job is not None and view.splat_job.is_alive():
         imgui.same_line()
-        cleaning = getattr(view, "splat_cleaner", None)
-        if cleaning is not None and cleaning.is_alive():
-            imgui.text_colored(COLOR_MUTED, "Removing floaters...")
-        elif imgui.small_button("Remove floaters##splat_clean"):
-            source, cleaned = plys[0], plys[0].with_name(plys[0].stem + "_clean.ply")
-
-            def clean():
+        imgui.text_colored(COLOR_MUTED, "Writing a new splat...")
+    else:
+        def start(write):
+            def run():
                 try:
-                    dropped = gaussian_splatting.clean_splat(source, cleaned, object_only)
-                    controller.status = (f"Kept {dropped['kept']:,} of {dropped['total']:,} Gaussians: dropped {dropped['detached']:,} detached, "
-                                         f"{dropped['dark']:,} black, {dropped['invisible']:,} transparent -> {cleaned.name}")
+                    controller.status = write()
                 except Exception as exc:
-                    controller.status = f"Could not clean the splat: {exc}"
+                    controller.status = f"Could not write the splat: {exc}"
 
-            view.splat_cleaner = threading.Thread(target=clean, daemon=True, name="splat-clean")
-            view.splat_cleaner.start()
-        if imgui.is_item_hovered():
-            imgui.set_tooltip("Drops Gaussians not attached to the main body, and ones that cannot be seen. Writes splat_clean.ply beside it.")
+            view.splat_job = threading.Thread(target=run, daemon=True, name="splat-job")
+            view.splat_job.start()
+
+        if not source.name.endswith("_clean.ply"):
+            imgui.same_line()
+            if imgui.small_button("Remove floaters##splat_clean"):
+                def clean(cleaned=source.with_name(source.stem + "_clean.ply")):
+                    dropped = gaussian_splatting.clean_splat(source, cleaned, object_only)
+                    return (f"Kept {dropped['kept']:,} of {dropped['total']:,} Gaussians: dropped {dropped['detached']:,} detached, "
+                            f"{dropped['dark']:,} black, {dropped['invisible']:,} transparent -> {cleaned.name}")
+
+                start(clean)
+            if imgui.is_item_hovered():
+                imgui.set_tooltip("Drops Gaussians not attached to the main body, and ones that cannot be seen. Writes splat_clean.ply beside it.")
+        if part is not None:
+            number = int(part[1])
+            imgui.same_line()
+            if imgui.small_button(f"Crop to part {number:02d}##splat_crop"):
+                def crop(cropped=source.with_name(f"{source.stem}_part{number:02d}.ply")):
+                    outline = next((p["corners"] for p in workcell.parts() if p["number"] == number), None)
+                    if outline is None:
+                        raise RuntimeError(f"part {number:02d} is not in config/fabric_parts.json")
+                    parser = max(output.glob("*/splatfacto/*/dataparser_transforms.json"), key=lambda path: path.stat().st_mtime)
+                    kept = gaussian_splatting.crop_splat(source, cropped, outline, json.loads(parser.read_text(encoding="utf-8")))
+                    return f"Kept {kept['kept']:,} of {kept['total']:,} Gaussians over part {number:02d} -> {cropped.name}"
+
+                start(crop)
+            if imgui.is_item_hovered():
+                imgui.set_tooltip(f"Keeps only the Gaussians over part {number:02d}'s rectangle, dropping the neighbouring parts at the edges. "
+                                  f"Writes {source.stem}_part{number:02d}.ply beside it.")
     azimuth, elevation, zoom = view.splat_view
     pan = tuple(getattr(view, "splat_pan", (0.0, 0.0)))
     imgui.text_colored(COLOR_MUTED, "Drag to turn, right-drag to move, wheel to zoom")
