@@ -63,7 +63,7 @@ def cameras(run: Path, dataset: Path):
     normalised = np.einsum("ij,njk->nik", move, raw)
     normalised[:, :3, 3] *= float(parser["scale"])
     lens = {k: float(transforms[k]) for k in ("fl_x", "fl_y", "cx", "cy", "w", "h")}
-    return {"dataset": raw, "normalised": normalised}, lens
+    return {"dataset": raw, "normalised": normalised, "to_normalised": (move, float(parser["scale"]))}, lens
 
 
 def views_of(points, c2ws, lens, chunk=200_000):
@@ -99,6 +99,9 @@ def main() -> None:
     parser.add_argument("--layer", default="",
                         help="LOW,HIGH: keep this height band round the plane of the well-seen Gaussians, as shares of "
                              "the cameras' distance (+ toward the cameras) - e.g. -0.5,-0.12 for a cloth lying below the board")
+    parser.add_argument("--cloth-z", type=float,
+                        help="the cloth lies level at this height of the dataset's frame (a robot-frame dataset, metres): its "
+                             "plane is taken as that, not estimated from the cameras")
     parser.add_argument("--drop-board", action="store_true",
                         help="also drop the ChArUco board beside the cloth (found by its black squares against the lace's blue holes)")
     parser.add_argument("--one-piece", action="store_true",
@@ -120,6 +123,10 @@ def main() -> None:
     frame = "normalised"
     del sample
     c2ws = frames[frame]
+    args.cloth_plane = None
+    if args.cloth_z is not None:
+        move, scale = frames["to_normalised"]
+        args.cloth_plane = (scale * (move @ np.array([0.0, 0.0, args.cloth_z, 1.0]))[:3], move[:3, :3] @ np.array([0.0, 0.0, 1.0]))
     log_scales = np.stack([table["scale_0"], table["scale_1"], table["scale_2"]], axis=1)
     colour = np.stack([table["f_dc_0"], table["f_dc_1"], table["f_dc_2"]], axis=1)
     keep = crop_mask(points, table["opacity"], log_scales, c2ws, lens, args, f"export, {frame} frame", colour)
@@ -250,6 +257,12 @@ def crop_mask(points, opacity_logit, log_scales, c2ws, lens, args, label, colour
     solid = (seen >= args.min_views) & (opacity > 0.5)
     centre = np.median(points[solid], axis=0)
     centre = centre + normal * (np.median((points[solid] - centre) @ normal))
+    # A known level cloth (--cloth-z) replaces that: on two Nov 19 parts the estimate sat ~1.6x too far from the
+    # cameras and dropped three quarters of the cloth as off its layer.
+    if getattr(args, "cloth_plane", None) is not None:
+        on_plane, normal = args.cloth_plane
+        normal = normal / np.linalg.norm(normal)
+        centre = centre - normal * ((centre - on_plane) @ normal)
     reach = float(np.median(np.abs((c2ws[:, :3, 3] - centre) @ normal)))
     depth = (points - centre) @ normal / reach          # + toward the cameras, - behind the cloth
     # --layer LOW,HIGH replaces the slab: the board can stand higher than the cloth (on 29 Oct the lace

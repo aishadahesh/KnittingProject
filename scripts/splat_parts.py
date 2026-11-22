@@ -9,8 +9,8 @@ Per part, the newest real-arm session of the tour (`robot_scans\\ur5_<time>_part
      lens, neighbour-only matching of at most 4096 features a picture on the GPU, moved onto the arm poses so every
      part lies in the robot base frame (metres);
   3. a splat trained and scored on held-out pictures (splat_output_colmap, scripts/train_splat.ps1);
-  4. the splat without floaters, then cut to the part's rectangle and the cloth's height, every colour kept
-     (export\\splat_part<NN>.ply).
+  4. the splat cleaned by scripts/crop_splat.py (what too few cameras saw, off the cloth's layer, smears, specks),
+     then cut to the part's rectangle and the cloth's height, every colour kept (export\\splat_part<NN>.ply).
 Then every part's cut is put back in the robot base frame and joined into robot_scans\\fabric\\fabric_splat.ply, each
 part's numbers in fabric_splat.json beside it (--merge: only that).
 The next part's solve (CPU) runs while this part trains (GPU), at idle priority: at normal priority it took the
@@ -91,7 +91,10 @@ def splat_frame(folder: Path) -> dict:
 
 
 def crop(folder: Path, part: dict) -> Path:
-    """Step 4: floaters removed, then everything off the part's rectangle and the cloth's height; and the splat's size."""
+    """Step 4: the splat cleaned, then everything off the part's rectangle and the cloth's height; and the splat's size.
+
+    The cleaning is scripts/crop_splat.py's: a lighter one (floaters and invisible Gaussians only) left the shards and
+    haze at the edges of what the cameras saw, which the joined fabric showed as needles and fog."""
     output = folder / "splat_output_colmap"
     export, frame = output / "export", splat_frame(folder)
     if not (output / strand_equations.SCALE_FILE).is_file():
@@ -100,7 +103,8 @@ def crop(folder: Path, part: dict) -> Path:
     cropped = export / f"splat_part{part['number']:02d}.ply"
     if cropped.is_file():
         return cropped
-    gaussian_splatting.clean_splat(export / "splat.ply", export / "splat_clean.ply", object_only=False)
+    run([sys.executable, "scripts/crop_splat.py", str(output), str(folder / "splat_dataset_colmap"), "--cloth-z", str(part["centre"][2])],
+        folder / "crop_splat.log")
     gaussian_splatting.crop_splat(export / "splat_clean.ply", cropped, part["corners"], part["centre"][2], frame, by_colour=False)
     return cropped
 
