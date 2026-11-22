@@ -2322,7 +2322,7 @@ def _draw_part_colour(dl, anchor, number, colour) -> None:
     far = imgui.ImVec2(box.x + size.x + (52.0 if colour is not None else 16.0), box.y + max(size.y, 36.0) + 12.0)
     dl.add_line(anchor, imgui.ImVec2(box.x, far.y), imgui.get_color_u32((1.0, 1.0, 1.0, 0.9)), 2.0)
     dl.add_rect_filled(box, far, imgui.get_color_u32((0.08, 0.08, 0.10, 0.92)), 6.0)
-    dl.add_rect(box, far, imgui.get_color_u32((1.0, 1.0, 1.0, 0.9)), 6.0, 0, 2.0)
+    dl.add_rect(box, far, imgui.get_color_u32((1.0, 1.0, 1.0, 0.9)), 6.0, 2.0)
     if colour is not None:
         dl.add_rect_filled(imgui.ImVec2(box.x + 8.0, box.y + 6.0), imgui.ImVec2(box.x + 44.0, far.y - 6.0),
                            imgui.get_color_u32((*colour, 1.0)), 4.0)

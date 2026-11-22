@@ -494,3 +494,17 @@ def test_a_click_finds_the_part_whose_screen_outline_holds_it():
     assert gui._inside(square, imgui.ImVec2(20, 25))
     assert gui._inside(square[::-1], imgui.ImVec2(20, 25))
     assert not gui._inside(square, imgui.ImVec2(35, 25))
+
+
+def test_a_clicked_parts_colour_label_draws_with_and_without_a_colour(imgui_context):
+    import gui
+
+    for _ in range(2):                    # a new window emits nothing on the frame it first appears
+        imgui.new_frame()
+        imgui.begin("scene")
+        drawn = imgui.get_window_draw_list()
+        gui._draw_part_colour(drawn, imgui.ImVec2(200, 300), 2, (0.62, 0.64, 0.70))
+        gui._draw_part_colour(drawn, imgui.ImVec2(400, 300), 7, None)
+        imgui.end()
+        imgui.render()
+    assert imgui.get_draw_data().total_vtx_count > 0
