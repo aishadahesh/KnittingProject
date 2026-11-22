@@ -2185,21 +2185,25 @@ def _capture_settings(state) -> dict:
 def _solve_capture(state, joints, real: bool):
     """The panel's capture plan from `joints`, and for the parts tour each part's own plan, chained from the last.
 
-    The tour goes on from where the last one stopped: a part whose newest session finished is left out, and
-    one that stopped part-way is planned for the views it still lacks and continues that session. Only sessions
-    the same kind of arm took count: `real`, or the simulator."""
+    The tour goes on from where the last one stopped: each part is planned for the views its newest session still
+    lacks and continues that session; a finished part with nothing left to fly is left out, so a picture moved out
+    of a finished session is taken again. Only sessions
+    the same kind of arm took since the tour began (`teleop_tour_since`) count: `real`, or the simulator."""
     settings = _capture_settings(state)
     if settings["pattern"] != "parts":
         return scan_geometry.build_capture_plan(joints, **settings), []
     scans = Path(state.project_root) / "robot_scans"
     tour = []
     for part in workcell.parts():
-        session, taken, finished = ur5_scan.last_session(scans, _part_tag(part["number"]), real)
-        if finished:
-            continue
+        session, taken, finished = ur5_scan.last_session(scans, _part_tag(part["number"]), real, str(state.get("teleop_tour_since", "")))
         x, y, z = part["centre"]
-        plan = scan_geometry.build_capture_plan(joints, **{**settings, "pattern": "splat", "subject_xy": (x, y), "fabric_z": z, "taken": taken,
-                                                           "fabric_outline": [[cx, cy, z] for cx, cy in workcell.fabric_corners()]})
+        try:
+            plan = scan_geometry.build_capture_plan(joints, **{**settings, "pattern": "splat", "subject_xy": (x, y), "fabric_z": z, "taken": taken,
+                                                               "fabric_outline": [[cx, cy, z] for cx, cy in workcell.fabric_corners()]})
+        except RuntimeError:
+            if finished:
+                continue
+            raise
         tour.append((part["number"], plan, session if taken else ""))
         joints = plan.viewpoints[-1].config
     if not tour:
@@ -2254,6 +2258,13 @@ def _draw_capture_tab(state, controller, renderer):
                            + "frames are spaced one frame less the overlap, so they spread with the capture height.")
     if pattern == "taught":
         _draw_teacher(state, controller)
+    if pattern == "parts":
+        since = str(state.get("teleop_tour_since", ""))
+        if imgui.button("New tour from part 00##tour_new", (-1, 0)):
+            state.teleop_tour_since = time.strftime("ur5_%Y%m%d_%H%M%S")
+            controller.plan = None
+            controller.replan()
+        imgui.text_colored(COLOR_MUTED, f"Counting part sessions from {since[4:] or 'the first'} on; Check continues where the tour stopped.")
     if pattern == "splat":
         layers, per_ring, rings = (int(state.get(key, default)) for key, default in
                                    (("teleop_splat_layers", 2), ("teleop_splat_views", 12), ("teleop_rings", 3)))

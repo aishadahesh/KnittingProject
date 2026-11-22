@@ -104,6 +104,13 @@ def test_the_parts_tour_checks_every_part_and_runs_one_session_per_part(tmp_path
         refilled = ur5_scan.saved_captures(stopped)
         assert sorted(record["capture_view"] for record in refilled) == sorted(views)
         assert len({Path(record["path"]).name[:8] for record in refilled}) == len(views)
+
+        retake = sorted(sessions[0].glob("ur5_*.json"))[0]
+        (sessions[0] / "rejected").mkdir()
+        for picture in sessions[0].glob(retake.stem + "*"):
+            picture.rename(sessions[0] / "rejected" / picture.name)
+        assert controller.build_plan(), controller.status
+        assert [(number, len(plan.viewpoints), resume) for number, plan, resume in controller.tour] == [(two[0]["number"], 1, sessions[0].name)]
     finally:
         controller.close()
         if controller.camera is not None:
@@ -144,3 +151,5 @@ def test_a_simulated_part_does_not_count_as_scanned_for_the_real_arm(tmp_path):
     assert ur5_scan.last_session(tmp_path, "_part00", real=False) == ("ur5_20261118_130236_part00", ["a"], True)
     assert ur5_scan.last_session(tmp_path, "_part00", real=True) == ("ur5_20261118_150000_part00", ["a"], False)
     assert ur5_scan.last_session(tmp_path, "_part01", real=True) == ("", [], False)
+    assert ur5_scan.last_session(tmp_path, "_part00", real=True, since="ur5_20261118_160000") == ("", [], False)
+    assert ur5_scan.last_session(tmp_path, "_part00", real=True, since="ur5_20261118_150000")[0] == "ur5_20261118_150000_part00"

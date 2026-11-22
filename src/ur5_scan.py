@@ -187,10 +187,11 @@ def saved_captures(folder: Path) -> list[dict]:
     return [record for record in records if isinstance(record, dict) and record.get("path") and record.get("capture_view")]
 
 
-def last_session(scans: Path, tag: str, real: bool) -> tuple[str, list[str], bool]:
-    """The newest session whose name ends with `tag` and whose pictures the real arm (`real`) or the simulator took:
-    its id, the views it holds, and whether its run finished. ("", [], False) when there is none."""
-    for folder in sorted((path for path in Path(scans).glob(f"ur5_*{tag}") if path.is_dir()), reverse=True):
+def last_session(scans: Path, tag: str, real: bool, since: str = "") -> tuple[str, list[str], bool]:
+    """The newest session whose name ends with `tag`, is not older than the session id `since`, and whose pictures
+    the real arm (`real`) or the simulator took: its id, the views it holds, and whether its run finished.
+    ("", [], False) when there is none."""
+    for folder in sorted((path for path in Path(scans).glob(f"ur5_*{tag}") if path.is_dir() and path.name >= since), reverse=True):
         records = saved_captures(folder)
         if records and bool(records[0].get("robot_is_real")) == real:
             log = folder / RUN_LOG

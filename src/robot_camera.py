@@ -22,6 +22,7 @@ import math
 import logging
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -34,8 +35,13 @@ import workcell
 
 DEFAULT_CAPTURE_SIZE = (1280, 720)
 DEFAULT_PREVIEW_WIDTH = 480
-# How long capture() will wait for a frame newer than the one it was handed.
-FRESH_FRAME_TIMEOUT = 2.0
+# How long capture() will wait for a frame newer than the one it was handed: long enough to ride out a reopen.
+FRESH_FRAME_TIMEOUT = 6.0
+# A real camera that has handed over no new picture for this long is closed and opened again.
+STALL_SECONDS = 2.0
+# A real camera's frames differ by sensor noise, so a frame equal to one of this many recent ones is a driver
+# handing back an old buffer: the Nov 18 part00 run saved 21 of 74 pictures that repeated earlier stations.
+REPEAT_MEMORY = 8
 # Between grabs: roughly 30 frames a second, which is also the rate a recorded video is written at.
 GRAB_INTERVAL = 0.033
 SIM_GRAB_INTERVAL = 0.1
@@ -114,6 +120,8 @@ class OpenCVCameraBackend(CameraBackend):
         self.actual_size = (0, 0)
         self.driver = ""
         self._capture = None
+        self._focus: tuple[bool, float] | None = None
+        self._pinned: tuple[float, float] | None = None
 
     def open(self) -> None:
         import cv2  # Imported here so the module loads without OpenCV present.
@@ -145,9 +153,14 @@ class OpenCVCameraBackend(CameraBackend):
         )
         self.driver = capture.getBackendName()
         self._capture = capture
-        # Locked once the automatic metering has settled on the first frames (see read()).
+        # Locked once the automatic metering has settled on the first frames (see read()); a reopened
+        # camera gets the focus and the values pinned before, so a session's pictures stay alike.
         self._frames_read = 0
         self.exposure_locked = {}
+        if self._focus is not None:
+            self.set_focus(*self._focus)
+        if self._pinned is not None:
+            self.lock_exposure()
 
     def lock_exposure(self) -> dict[str, bool]:
         """Hold exposure and white balance where they are now, so every picture of a scan is lit the same.
@@ -155,15 +168,17 @@ class OpenCVCameraBackend(CameraBackend):
         Left on automatic, the camera re-metered every frame of a scan: brightness varied almost
         twofold and the red/blue balance by 60 % between neighbouring stations of one sweep, so the
         same stitch was white in one picture and blue-grey in the next - and a reconstruction, which
-        can give a point only one colour, came out as mush. The current automatic values are read
-        and then pinned. Returns which of the two the driver accepted."""
+        can give a point only one colour, came out as mush. The automatic values are read the first
+        time and pinned on every later call. Returns which of the two the driver accepted."""
         import cv2
 
         taken = {"exposure": False, "white_balance": False}
         if self._capture is None:
             return taken
+        if self._pinned is None:
+            self._pinned = (self._capture.get(cv2.CAP_PROP_EXPOSURE), self._capture.get(cv2.CAP_PROP_WB_TEMPERATURE))
+        exposure, temperature = self._pinned
         try:
-            exposure = self._capture.get(cv2.CAP_PROP_EXPOSURE)
             # DirectShow takes 0.25 for manual, V4L2 takes 1; both are tried.
             manual = self._capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25) or self._capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0)
             if manual and exposure not in (0.0, -1.0):
@@ -172,7 +187,6 @@ class OpenCVCameraBackend(CameraBackend):
         except Exception as exc:
             logging.warning("robot_camera.lock_exposure: %s", exc)
         try:
-            temperature = self._capture.get(cv2.CAP_PROP_WB_TEMPERATURE)
             fixed = self._capture.set(cv2.CAP_PROP_AUTO_WB, 0.0)
             if fixed and temperature > 0:
                 self._capture.set(cv2.CAP_PROP_WB_TEMPERATURE, float(temperature))
@@ -189,6 +203,7 @@ class OpenCVCameraBackend(CameraBackend):
 
         if self._capture is None:
             return
+        self._focus = (bool(auto), float(value))
         # Some drivers refuse the autofocus switch yet take a lens position, which turns autofocus off
         # by itself - so only a refused lens position means there is no manual focus to be had.
         self._capture.set(cv2.CAP_PROP_AUTOFOCUS, 1.0 if auto else 0.0)
@@ -206,7 +221,7 @@ class OpenCVCameraBackend(CameraBackend):
             return None
         ok, frame = self._capture.read()
         self._frames_read += 1
-        if self._frames_read == EXPOSURE_SETTLE_FRAMES:
+        if self._frames_read == EXPOSURE_SETTLE_FRAMES and not self.exposure_locked:
             self.lock_exposure()
         if not ok or frame is None:
             return None
@@ -685,7 +700,7 @@ class RobotCamera:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._frame_index = 0
-        self._read_failures = 0
+        self.reopens = 0
         # A focus change, or the driver's settings window, waits here for the grab loop - the only
         # thread that touches the device.
         self._pending_focus: tuple[bool, float] | None = None
@@ -741,6 +756,11 @@ class RobotCamera:
             self._pending_settings = True
 
     def _grab_loop(self) -> None:
+        """Publishes each new frame. A real camera's repeat of a recent frame is not new, and a real camera
+        with nothing new for STALL_SECONDS is reopened, so a frozen stream never reaches a capture."""
+        real = bool(getattr(self.backend, "is_real", False))
+        recent: deque[int] = deque(maxlen=REPEAT_MEMORY)
+        fresh_at = time.monotonic()
         try:
             while not self._stop.is_set():
                 with self._frame_lock:
@@ -765,13 +785,29 @@ class RobotCamera:
                 except Exception as exc:
                     self.last_error = str(exc)
                     raw = None
-                if raw is None:
-                    self._read_failures += 1
-                    if self._read_failures >= 30:
+                key = hash(np.asarray(raw)[::4, ::4].tobytes()) if real and raw is not None else None
+                if raw is None or (real and key in recent):
+                    if time.monotonic() - fresh_at < STALL_SECONDS:
+                        time.sleep(0.03)
+                        continue
+                    fresh_at = time.monotonic()
+                    if not real:
                         self.status = "Camera stopped delivering frames"
-                    time.sleep(0.03)
+                        continue
+                    self.reopens += 1
+                    self.status = f"Camera froze - reopening it (reopen {self.reopens})"
+                    logging.warning("robot_camera: %s", self.status)
+                    try:
+                        self.backend.close()
+                        self.backend.open()
+                        recent.clear()
+                    except Exception as exc:
+                        self.last_error = str(exc)
+                        self.status = f"Camera froze and did not reopen: {exc}"
                     continue
-                self._read_failures = 0
+                if real:
+                    recent.append(key)
+                fresh_at = time.monotonic()
                 image = Image.fromarray(np.asarray(raw, dtype=np.uint8), "RGB")
                 self._frame_index += 1
                 frame = CameraFrame(
@@ -799,7 +835,7 @@ class RobotCamera:
             return self._frame
 
     def wait_for_frame(self, newer_than: float = 0.0, timeout: float = FRESH_FRAME_TIMEOUT) -> CameraFrame | None:
-        """Block until a frame captured after ``newer_than`` arrives.
+        """Block until a frame captured after ``newer_than`` arrives; None when none does in time.
 
         Capturing at a scan target must not return an image grabbed while the
         arm was still travelling, so the scan runner records the moment the
@@ -813,7 +849,7 @@ class RobotCamera:
                     return frame
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
-                    return frame
+                    return None
                 self._new_frame.wait(timeout=min(remaining, 0.1))
 
     def capture(self, newer_than: float = 0.0, timeout: float = FRESH_FRAME_TIMEOUT) -> CameraFrame | None:

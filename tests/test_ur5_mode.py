@@ -220,6 +220,40 @@ def test_camera_reports_failure_to_open():
     assert "device busy" in cam.status
 
 
+def test_a_frozen_real_camera_is_reopened_and_its_repeats_never_captured(monkeypatch):
+    """The Nov 18 part00 failure: the driver hands back old buffers, alternating between two, as if new."""
+    monkeypatch.setattr(robot_camera, "STALL_SECONDS", 0.2)
+
+    class Freezing(robot_camera.CameraBackend):
+        name, is_real, grab_interval = "freezing", True, 0.005
+
+        def __init__(self):
+            self.opens, self.reads = 0, 0
+
+        def open(self):
+            self.opens += 1
+
+        def read(self):
+            self.reads += 1
+            value = self.reads % 2 if self.opens == 1 and self.reads > 3 else self.reads
+            return np.full((8, 8, 3), value % 256, dtype=np.uint8)
+
+        def close(self):
+            pass
+
+    backend = Freezing()
+    cam = robot_camera.RobotCamera(backend)
+    assert cam.start()
+    try:
+        assert cam.wait_for_frame() is not None
+        frozen_at = time.monotonic() + 0.05
+        assert cam.wait_for_frame(newer_than=frozen_at, timeout=0.1) is None
+        frame = cam.capture(newer_than=frozen_at, timeout=2.0)
+        assert frame is not None and backend.opens == 2 and cam.reopens == 1
+    finally:
+        cam.stop()
+
+
 # ============================================================================
 # Scan runner
 # ============================================================================

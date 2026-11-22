@@ -849,6 +849,19 @@ def test_a_dropped_rtde_link_is_not_linked():
     assert not transport.linked()
 
 
+def test_a_move_timed_while_the_rtde_stream_reconnects_says_so():
+    """The stream hands back no joints while it reconnects; that once surfaced as a numpy broadcast error."""
+    transport = ur5_robot.RTDETransport()
+
+    class Reconnecting:
+        def getActualQ(self):
+            return []
+
+    transport.receive = Reconnecting()
+    with pytest.raises(RuntimeError, match="no joint reading"):
+        transport.ramp_for([0.0] * 6)
+
+
 def test_check_names_the_reason_it_has_no_link(controller):
     controller.robot.disconnect()
     controller.robot.state.error = "RTDE receive timed out"
@@ -906,3 +919,16 @@ def test_find_focus_says_so_when_the_lens_does_not_move(controller, monkeypatch)
     assert controller.state.get("ur5_camera_autofocus") is True
     assert controller.camera.requests[-1][0] is True
     assert "did not change" in controller.status
+
+
+def test_a_move_that_spins_a_joint_most_of_a_turn_is_refused():
+    """A tour that wound the last wrist into its limit was unwound by a 348 deg swing, cable and all."""
+    import scan_geometry
+
+    wound = np.asarray(HOME_JOINTS, dtype=float)
+    unwound = wound.copy()
+    unwound[5] -= np.radians(348.0)
+    swing = scan_geometry.Viewpoint("unwind", np.zeros(3), np.zeros(3), config=unwound)
+    scan_geometry.check_move(swing, wound, -1.0, scan_geometry.ENDOSCOPE_TIP_OFFSET)
+    assert not swing.clear
+    assert "wrap the camera cable" in "; ".join(swing.problems)

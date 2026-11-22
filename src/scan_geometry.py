@@ -144,6 +144,9 @@ SWEPT_BODIES = ("wrist_1_link", "wrist_2_link", "wrist_3_link")
 MIN_WRIST_RADIUS = 0.20
 MIN_ELBOW_BEND_DEG = 25.0
 MIN_WRIST_BEND_DEG = 20.0
+# No joint may turn further than this in one move. A capture move turns under 40 deg; the last wrist
+# drifting into its limit over a long tour was unwound by a 348 deg swing, which wraps the camera cable.
+MAX_MOVE_DEG = 180.0
 # A move may start inside those margins - the overview height has the elbow nearly straight - and
 # then only has to stop getting closer to a singularity than it began, give or take this much
 # (metres, degrees, degrees). Where it ends is held to the full margins, except for a fixed view:
@@ -206,6 +209,9 @@ class Viewpoint:
             found.append(f"{self.contacts} self-contacts at the pose")
         if self.path_contacts:
             found.append(f"self-contact at {self.path_contacts} points on the way in")
+        if self.transition_deg > MAX_MOVE_DEG:
+            found.append(f"turns a joint {self.transition_deg:.0f} deg in one move, against {MAX_MOVE_DEG:.0f} allowed - "
+                         "it would wrap the camera cable")
         if self.clearance < self.floor:
             where = (f"passes {self.clearance * 1000:.0f} mm above the fabric plane" if self.clearance >= 0.0
                      else f"reaches {-self.clearance * 1000:.0f} mm BELOW the fabric plane")

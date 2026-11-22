@@ -455,7 +455,10 @@ class RTDETransport(UR5Transport):
         """moveJ's trapezoid: cruise the furthest joint's travel, plus one second to ramp."""
         if self.receive is None:
             return 0.0
-        largest = float(np.max(np.abs(np.asarray(joints, dtype=float) - np.asarray(self.receive.getActualQ(), dtype=float))))
+        current = np.asarray(self.receive.getActualQ(), dtype=float)
+        if current.size < 6:
+            raise RuntimeError("the RTDE state stream gave no joint reading - it dropped; try again once it is back")
+        largest = float(np.max(np.abs(np.asarray(joints, dtype=float) - current)))
         return largest / math.radians(self.max_joint_speed_deg) + 1.0
 
     def stop(self, deceleration: float = 2.0) -> None:
