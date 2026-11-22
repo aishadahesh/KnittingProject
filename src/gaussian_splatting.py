@@ -1169,11 +1169,13 @@ def clean_splat(source, target, object_only: bool = True) -> dict[str, int]:
 CROP_SLAB_M = 0.005
 
 
-def crop_splat(source, target, outline_xy, surface_z: float, parser: dict) -> dict[str, int]:
+def crop_splat(source, target, outline_xy, surface_z: float, parser: dict, by_colour: bool = True) -> dict[str, int]:
     """`source` PLY cut down to the Gaussians over `outline_xy` and within CROP_SLAB_M of `surface_z`, written to `target`.
 
     `outline_xy` is a convex polygon and `surface_z` the cloth's height, in the robot base frame (m). `parser` is the
-    run's dataparser_transforms.json, which took that frame to the splat's: p_splat = scale * (R p + t)."""
+    run's dataparser_transforms.json, which took that frame to the splat's: p_splat = scale * (R p + t). `by_colour`
+    also drops a neighbour's colour inside the outline (main_colour); a part knitted in two colours loses one of them
+    to it in 3 mm blocks, so a crop joined to its neighbours, which hold that colour anyway, goes without."""
     splat = load_splat_ply(source, thin=False)
     move = np.asarray(parser["transform"], dtype=float)
     world = (splat["positions"] / float(parser["scale"]) - move[:, 3]) @ move[:, :3]
@@ -1185,7 +1187,8 @@ def crop_splat(source, target, outline_xy, surface_z: float, parser: dict) -> di
     if not inside.any():
         raise RuntimeError("no Gaussian lies over the part")
     over = int(inside.sum())
-    inside[inside] = main_colour(world[inside, :2], splat["colours"][inside], splat["opacity"][inside])
+    if by_colour:
+        inside[inside] = main_colour(world[inside, :2], splat["colours"][inside], splat["opacity"][inside])
     write_splat_table(splat["table"][inside], target)
     return {"kept": int(inside.sum()), "other_colour": over - int(inside.sum()), "total": splat["count"]}
 

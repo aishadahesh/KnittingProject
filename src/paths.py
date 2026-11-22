@@ -50,6 +50,7 @@ FABRIC_PARTS_JSON = CONFIG_DIR / "fabric_parts.json"
 # check's segmentation model (scripts/fetch_mobilesam.py).
 MODELS_DIR = PROJECT_ROOT / "models"
 MOBILESAM_DIR = MODELS_DIR / "mobilesam"
+COLMAP_GPU_EXE = PROJECT_ROOT / "tools" / "colmap" / "bin" / "colmap.exe"
 UR5E_URDF = ASSETS_DIR / "ur5e" / "robot.urdf"
 UR5E_MESHES_DIR = ASSETS_DIR / "ur5e" / "meshes"
 # The printed endoscope mount (hardware/endoscope_holder/endoscope_flange_mount_v3.scad): mm, z = 0 on the flange face.

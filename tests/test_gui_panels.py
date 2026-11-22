@@ -403,7 +403,8 @@ def test_edit_mode_fits_its_crochet_equations_to_a_scan(imgui_context, state, gl
 
     splat = _lace_splat(0.0, points=120_000)
     prepared = {"model": None, "splat": splat, "extraction": strand_equations.extract(splat, 1.0, (0.0, 0.0, 1.0)), "mm_per_unit": 1.0}
-    fake_model = {"name": "synthetic lace", "ply": Path("synthetic.ply"), "mm_per_unit": 1.0, "psnr": 30.0, "run": None, "dataset": None}
+    fake_model = {"name": "synthetic lace", "ply": Path("synthetic.ply"), "mm_per_unit": 1.0, "psnr": 30.0, "run": None, "dataset": None,
+                  "cropped": True, "details": None}
     prepared["model"] = fake_model
     monkeypatch.setattr(scan_fit, "find_models", lambda: [fake_model])
     monkeypatch.setattr(scan_fit, "prepare", lambda model, progress=None: prepared)

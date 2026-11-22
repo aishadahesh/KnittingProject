@@ -984,7 +984,7 @@ def _draw_model_choice(view, state=None) -> None:
                     _select_model(view, matched)
     if view.index < 0:
         best = max(range(len(view.models)), key=lambda i: (view.models[i]["mm_per_unit"] is not None,
-                                                          view.models[i]["ply"].name == "splat_clean.ply",
+                                                          view.models[i]["cropped"],
                                                           view.models[i]["psnr"] or 0.0))
         _select_model(view, best)
         if state is not None:
@@ -1006,7 +1006,10 @@ def _draw_model_choice(view, state=None) -> None:
     if view.loader is not None:
         imgui.text_colored(COLOR_MUTED, f"Reading {model['ply'].name}...")
     elif view.splat is not None:
-        imgui.text(f"{view.splat['count']:,} Gaussians" + (f", held-out PSNR {model['psnr']:.1f} dB" if model["psnr"] else ""))
+        imgui.text(f"{view.splat['count']:,} Gaussians" + (f", held-out PSNR {model['psnr']:.1f} dB" if model["psnr"] else "")
+                   + (" (median of its parts)" if model["details"] else ""))
+    if model["details"]:
+        _draw_fabric_part_table(model["details"])
     imgui.set_next_item_width(140)
     changed, value = imgui.input_float("mm per splat unit##model_scale", float(view.mm_per_unit), 0.5, 5.0, "%.2f")
     if changed and value > 0:
@@ -1020,6 +1023,33 @@ def _draw_model_choice(view, state=None) -> None:
         if imgui.small_button("Save scale##model_scale_save"):
             write_json(model['output'] / strand_equations.SCALE_FILE, {'mm_per_unit': view.mm_per_unit, 'source': 'entered in Model Mode'}, indent=1)
             model["mm_per_unit"] = view.mm_per_unit
+
+
+FABRIC_PART_COLUMNS = (("Part", "part", "{}"), ("Session", "session", "{}"), ("Placed", "placed", "{}"),
+                       ("Reproj. px", "reprojection_px", "{:.2f}"), ("Arm mm", "arm_offset_mm", "{:.2f}"),
+                       ("Arm deg", "arm_angle_deg", "{:.2f}"), ("PSNR dB", "psnr", "{:.1f}"), ("SSIM", "ssim", "{:.3f}"),
+                       ("Gaussians", "gaussians", "{:,}"))
+
+
+def _draw_fabric_part_table(details: dict) -> None:
+    """What each part of a joined fabric (scripts/splat_parts.py) was made from and how well it came out."""
+    if not imgui.tree_node(f"Parts ({len(details['parts'])}): pictures placed, poses against the arm, scores##fabric_parts"):
+        return
+    imgui.text_colored(COLOR_MUTED, f"{details['gaussians']:,} Gaussians in the {details['frame']}; tour from {details['tour_since']}. "
+                                    "Arm mm / deg: how far COLMAP's cameras sit from the arm's.")
+    if imgui.begin_table("fabric_parts_table", len(FABRIC_PART_COLUMNS),
+                         imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg | imgui.TableFlags_.scroll_y, (0.0, 260.0)):
+        for title, _, _ in FABRIC_PART_COLUMNS:
+            imgui.table_setup_column(title)
+        imgui.table_headers_row()
+        for part in details["parts"]:
+            imgui.table_next_row()
+            for _, key, form in FABRIC_PART_COLUMNS:
+                imgui.table_next_column()
+                value = part.get(key, "")
+                imgui.text(form.format(value) if value != "" else "-")
+        imgui.end_table()
+    imgui.tree_pop()
 
 
 def _save_to_drive(view, model) -> None:

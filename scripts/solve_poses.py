@@ -23,12 +23,14 @@ import argparse
 import json
 import math
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+import hand_eye  # noqa: E402
 import paths  # noqa: E402
 from persistence import write_json
 
@@ -122,6 +124,70 @@ def drop_stray_cameras(transforms_path: Path) -> list[str]:
     return strays
 
 
+def colmap(arguments: list) -> None:
+    """Run the CUDA build of COLMAP's command-line tool (paths.COLMAP_GPU_EXE), failing on its first error."""
+    if not paths.COLMAP_GPU_EXE.is_file():
+        raise SystemExit(f"--gpu: no COLMAP with CUDA at {paths.COLMAP_GPU_EXE} (unzip colmap-x64-windows-cuda.zip there)")
+    subprocess.run([str(paths.COLMAP_GPU_EXE), *map(str, arguments)], check=True)
+
+
+def neighbour_pairs(names: list[str], times: dict[str, float], positions: dict[str, np.ndarray], count: int) -> list[tuple[str, str]]:
+    """The picture pairs worth matching: each picture with the `count` taken just after it, and each picture with an
+    arm pose with the `count` whose cameras stood nearest - not every pair, most of which share nothing."""
+    pairs = set()
+    timeline = sorted(names, key=lambda name: (times.get(name, math.inf), name))
+    for index, name in enumerate(timeline):
+        pairs.update((name, later) for later in timeline[index + 1:index + 1 + count])
+    posed = [name for name in names if name in positions]
+    centres = np.array([positions[name] for name in posed]).reshape(-1, 3)
+    for index, name in enumerate(posed):
+        nearest = np.argsort(np.linalg.norm(centres - centres[index], axis=1))[1:count + 1]
+        pairs.update((name, posed[other]) for other in nearest)
+    return sorted({tuple(sorted(pair)) for pair in pairs})
+
+
+def similarity(source: np.ndarray, target: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+    """Scale, rotation and translation taking `source` points onto `target` in the least-squares sense (Umeyama)."""
+    mu_s, mu_t = source.mean(0), target.mean(0)
+    a, b = source - mu_s, target - mu_t
+    u, sigma, vt = np.linalg.svd(b.T @ a / len(a))
+    flip = np.diag([1.0, 1.0, np.sign(np.linalg.det(u @ vt))])
+    rotation = u @ flip @ vt
+    scale = float(np.trace(np.diag(sigma) @ flip) / (a ** 2).sum(1).mean())
+    return scale, rotation, mu_t - scale * rotation @ mu_s
+
+
+def align_to_robot(reconstruction, robot_transforms: Path) -> dict:
+    """Move `reconstruction` into the frame of a robot export (metres, robot base) by its pictures' camera centres.
+
+    Returns how far each solved camera lands from the arm's: centre distance (mm) and viewing angle (deg)."""
+    import pycolmap
+
+    robot = {Path(frame["file_path"]).name: np.array(frame["transform_matrix"], dtype=float)
+             for frame in json.loads(robot_transforms.read_text(encoding="utf-8"))["frames"]}
+    shared = [image for image in reconstruction.images.values() if image.has_pose and image.name in robot]
+    if len(shared) < 3:
+        raise SystemExit(f"only {len(shared)} placed pictures have a robot pose; cannot align to {robot_transforms}")
+    centres = np.array([image.projection_center() for image in shared])
+    scale, rotation, translation = similarity(centres, np.array([robot[image.name][:3, 3] for image in shared]))
+    reconstruction.transform(pycolmap.Sim3d(np.column_stack([scale * rotation, translation])))
+    opencv = np.diag([1.0, -1.0, -1.0])
+    offsets, turns = [], []
+    for image in shared:
+        arm = robot[image.name]
+        offsets.append(1000.0 * float(np.linalg.norm(image.projection_center() - arm[:3, 3])))
+        solved = image.cam_from_world().rotation.matrix().T
+        cosine = (np.trace((arm[:3, :3] @ opencv).T @ solved) - 1.0) / 2.0
+        turns.append(math.degrees(math.acos(min(1.0, max(-1.0, cosine)))))
+    report = {"pictures": len(shared), "scale": scale,
+              "centre_offset_mm": {"median": float(np.median(offsets)), "max": float(np.max(offsets))},
+              "angle_offset_deg": {"median": float(np.median(turns)), "max": float(np.max(turns))}}
+    print(f"aligned to the arm by {len(shared)} cameras: centres {report['centre_offset_mm']['median']:.2f} mm median "
+          f"({report['centre_offset_mm']['max']:.2f} max), angles {report['angle_offset_deg']['median']:.2f} deg median "
+          f"({report['angle_offset_deg']['max']:.2f} max)", flush=True)
+    return report
+
+
 def measure(recon_dir: Path, names: list[str], models: int) -> dict:
     from nerfstudio.process_data.colmap_utils import qvec2rotmat, read_images_binary, read_points3D_binary
 
@@ -183,6 +249,21 @@ def main() -> None:
     parser.add_argument("--mask-board", action="store_true",
                         help="leave the ChArUco board's paper out of the pose solve and the training - for a scan whose "
                              "board slid under the cloth while it was taken")
+    parser.add_argument("--measured-lens", action="store_true",
+                        help="start from config/camera_intrinsics.json's focal length and centre and hold them; only the "
+                             "distortion is solved (its fixed high-order model left COLMAP no starting pair on a flat cloth)")
+    parser.add_argument("--stills-only", action="store_true", help="leave out the video frames (pictures with no arm pose)")
+    parser.add_argument("--align-to", type=Path,
+                        help="a robot export's transforms.json: the solved cameras are moved onto its arm poses (metres, robot "
+                             "base) and their distance from them reported")
+    parser.add_argument("--neighbours", type=int, default=0,
+                        help="match each picture only with this many taken just after it and, with --align-to, with this many "
+                             "whose arm cameras stood nearest (0: every pair)")
+    parser.add_argument("--max-features", type=int, default=0,
+                        help="at most this many SIFT features per picture (0: COLMAP's 8192); matching time grows with its square")
+    parser.add_argument("--gpu", action="store_true",
+                        help="find and match features with COLMAP's CUDA build (paths.COLMAP_GPU_EXE): about 20 s instead of 3 "
+                             "minutes for a part; placing the cameras stays on the CPU")
     args = parser.parse_args()
     session, output = Path(args.session), Path(args.output)
 
@@ -194,9 +275,9 @@ def main() -> None:
     folders = [paths.scan_session(folder) for folder in settings["sessions"]] if settings else [session]
     # A combined solve may say which pictures to leave out: video frames (no pose, often blurred)
     # and anything below a sharpness, so that several sessions' worth stays matchable in an hour.
-    skip_video = bool(settings.get("skip_video", False))
+    skip_video = bool(settings.get("skip_video", False) or args.stills_only)
     min_sharpness = float(settings.get("min_sharpness", 0.0))
-    sources = {}
+    sources, times = {}, {}
     for folder in folders:
         for sidecar in folder.glob("*.json"):
             record = json.loads(sidecar.read_text())
@@ -207,13 +288,16 @@ def main() -> None:
                 continue
             if min_sharpness and record.get("sharpness") is not None and float(record["sharpness"]) < min_sharpness:
                 continue
-            sources[f"{folder.name}__{picture}" if len(folders) > 1 else picture] = folder / picture
+            name = f"{folder.name}__{picture}" if len(folders) > 1 else picture
+            sources[name] = folder / picture
+            if record.get("camera_frame_timestamp") is not None:
+                times[name] = float(record["camera_frame_timestamp"])
     names = sorted(sources)
     if len(names) < 3:
         raise SystemExit(f"only {len(names)} pictures in {session}; the pose solve needs many more")
     # Only what an earlier solve wrote is cleared: the app's log of this very run (train.log) is open
     # in the same folder.
-    for stale in ("images", "sparse", "colmap", "database.db", "transforms.json", "sparse_pc.ply", "pose_report.json",
+    for stale in ("images", "sparse", "colmap", "database.db", "pairs.txt", "transforms.json", "sparse_pc.ply", "pose_report.json",
                   "masks", "colmap_masks"):
         path = output / stale
         if path.is_dir():
@@ -233,19 +317,50 @@ def main() -> None:
 
     with Image.open(images / names[0]) as probe:
         width, height = probe.size
-    focal = width / (2.0 * math.tan(math.radians(args.fov) / 2.0))
+    lens = hand_eye.load_intrinsics() if args.measured_lens else None
+    if args.measured_lens and (lens is None or (lens["width"], lens["height"]) != (width, height)):
+        raise SystemExit(f"--measured-lens: config/camera_intrinsics.json is not a {width}x{height} lens")
+    focal = (lens["fx"] + lens["fy"]) / 2.0 if lens else width / (2.0 * math.tan(math.radians(args.fov) / 2.0))
+    centre = (lens["cx"], lens["cy"]) if lens else (width / 2.0, height / 2.0)
     database = output / "database.db"
-    print(f"1/4 Finding features in {len(names)} pictures (lens {args.fov:.0f} deg, focal {focal:.0f} px)", flush=True)
-    reader = pycolmap.ImageReaderOptions(camera_model="SIMPLE_RADIAL", camera_params=f"{focal},{width / 2.0},{height / 2.0},0")
-    if masked:
-        reader.mask_path = str(output / "colmap_masks")
-    pycolmap.extract_features(str(database), str(images), camera_mode=pycolmap.CameraMode.SINGLE, reader_options=reader)
-    print(f"2/4 Matching every pair ({len(names) * (len(names) - 1) // 2} pairs)", flush=True)
-    pycolmap.match_exhaustive(str(database))
+    print(f"1/4 Finding features in {len(names)} pictures ({'measured lens' if lens else f'lens {args.fov:.0f} deg'}, "
+          f"focal {focal:.0f} px)", flush=True)
+    camera = f"{focal},{centre[0]},{centre[1]},0"
+    if args.gpu:
+        colmap(["feature_extractor", "--database_path", database, "--image_path", images, "--ImageReader.camera_model", "SIMPLE_RADIAL",
+                "--ImageReader.single_camera", "1", "--ImageReader.camera_params", camera, "--FeatureExtraction.use_gpu", "1",
+                *(["--SiftExtraction.max_num_features", args.max_features] if args.max_features else []),
+                *(["--ImageReader.mask_path", output / "colmap_masks"] if masked else [])])
+    else:
+        reader = pycolmap.ImageReaderOptions(camera_model="SIMPLE_RADIAL", camera_params=camera)
+        if masked:
+            reader.mask_path = str(output / "colmap_masks")
+        extraction = pycolmap.FeatureExtractionOptions()
+        if args.max_features:
+            extraction.sift.max_num_features = args.max_features
+        pycolmap.extract_features(str(database), str(images), camera_mode=pycolmap.CameraMode.SINGLE, reader_options=reader,
+                                  extraction_options=extraction)
+    if args.neighbours:
+        positions = ({Path(frame["file_path"]).name: np.array(frame["transform_matrix"], dtype=float)[:3, 3]
+                      for frame in json.loads(args.align_to.read_text(encoding="utf-8"))["frames"]} if args.align_to else {})
+        pairs = neighbour_pairs(names, times, positions, args.neighbours)
+        (output / "pairs.txt").write_text("".join(f"{a} {b}\n" for a, b in pairs), encoding="utf-8")
+        print(f"2/4 Matching {len(pairs)} neighbouring pairs of {len(names) * (len(names) - 1) // 2}", flush=True)
+        if args.gpu:
+            colmap(["matches_importer", "--database_path", database, "--match_list_path", output / "pairs.txt", "--match_type", "pairs",
+                    "--FeatureMatching.use_gpu", "1"])
+        else:
+            pycolmap.match_image_pairs(str(database), pairing_options=pycolmap.ImportedPairingOptions(match_list_path=str(output / "pairs.txt")))
+    else:
+        print(f"2/4 Matching every pair ({len(names) * (len(names) - 1) // 2} pairs)", flush=True)
+        if args.gpu:
+            colmap(["exhaustive_matcher", "--database_path", database, "--FeatureMatching.use_gpu", "1"])
+        else:
+            pycolmap.match_exhaustive(str(database))
     print("3/4 Placing the cameras (incremental mapping)", flush=True)
     options = pycolmap.IncrementalPipelineOptions()
     # Pictures from several heights let the lens be solved too; a single height does not.
-    options.ba_refine_focal_length = bool(settings.get("refine_focal", False) or args.refine_focal)
+    options.ba_refine_focal_length = bool(settings.get("refine_focal", False) or args.refine_focal) and not lens
     options.ba_refine_principal_point = False
     options.ba_refine_extra_params = True
     options.mapper.init_min_tri_angle = INIT_MIN_TRI_ANGLE_DEG
@@ -256,6 +371,7 @@ def main() -> None:
     if not models:
         raise SystemExit("no pictures could be placed: they share too few matching features")
     largest = max(models.values(), key=lambda model: sum(bool(image.has_pose) for image in model.images.values()))
+    aligned = align_to_robot(largest, args.align_to) if args.align_to else None
     recon_dir = output / "colmap"
     recon_dir.mkdir()
     largest.write(str(recon_dir))
@@ -263,7 +379,7 @@ def main() -> None:
     print("4/4 Writing transforms.json and measuring the capture", flush=True)
     from nerfstudio.process_data.colmap_utils import colmap_to_json
 
-    colmap_to_json(recon_dir=recon_dir, output_dir=output)
+    colmap_to_json(recon_dir=recon_dir, output_dir=output, keep_original_world_coordinate=aligned is not None)
     strays = drop_stray_cameras(output / "transforms.json")
     if masked:
         # nerfstudio leaves a frame's masked pixels out of the training loss.
@@ -273,6 +389,8 @@ def main() -> None:
         write_json(output / "transforms.json", transforms)
     report = measure(recon_dir, names, len(models))
     report["stray_cameras"] = strays
+    if aligned:
+        report["aligned_to_robot"] = aligned
     if masked:
         report["board_masked_share"] = masked
     report["registered"] -= len(strays)

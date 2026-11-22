@@ -265,11 +265,13 @@ def build_cloth(result: CrochetFit, cloth, u, v, low, bow, along: float, across:
 
 
 def find_models(root: Path = paths.ROBOT_SCANS_DIR) -> list[dict]:
-    """Every trained splat under robot_scans: its PLY (the cropped one when there is one), the training
-    run and dataset it came from (for the cameras), its scale and its held-out PSNR."""
+    """Every trained splat under robot_scans: its PLY (the one cut to its fabric part, else the cropped one, when there
+    is one), the training run and dataset it came from (for the cameras), its scale and its held-out PSNR; then every
+    joined fabric (scripts/splat_parts.py), with each of its parts' numbers as `details`."""
     models = []
     for export in sorted(Path(root).glob("*/splat_output*/export")):
-        ply = export / "splat_clean.ply"
+        cuts = sorted(export.glob("splat_part[0-9][0-9].ply"))
+        ply = cuts[0] if cuts else export / "splat_clean.ply"
         if not ply.is_file():
             ply = export / "splat.ply"
         if not ply.is_file():
@@ -284,10 +286,21 @@ def find_models(root: Path = paths.ROBOT_SCANS_DIR) -> list[dict]:
         except (OSError, ValueError, KeyError, TypeError):
             psnr = None
         models.append({
-            "name": f"{session.name} / {output.name}" + ("" if ply.name == "splat_clean.ply" else " (uncropped)"),
+            "name": f"{session.name} / {output.name}" + (f" (cut to part {ply.stem[-2:]})" if cuts else
+                                                         "" if ply.name == "splat_clean.ply" else " (uncropped)"),
             "ply": ply, "output": output, "run": run,
             "dataset": dataset if dataset is not None and (dataset / "transforms.json").is_file() else None,
             "mm_per_unit": strand_equations.load_scale(output), "psnr": psnr,
+            "cropped": ply.name != "splat.ply", "details": None,
+        })
+    for ply in sorted(Path(root).glob("*/fabric_splat.ply")):
+        details = json.loads(ply.with_suffix(".json").read_text(encoding="utf-8"))
+        scores = [part["psnr"] for part in details["parts"] if part.get("psnr") != ""]
+        models.append({
+            "name": f"Whole fabric ({len(details['parts'])} parts, tour {details['tour_since']})",
+            "ply": ply, "output": ply.parent, "run": None, "dataset": None,
+            "mm_per_unit": strand_equations.load_scale(ply.parent), "psnr": float(np.median(scores)) if scores else None,
+            "cropped": True, "details": details,
         })
     return models
 

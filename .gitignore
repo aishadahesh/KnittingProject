@@ -22,6 +22,9 @@ scan_*.png
 # Downloaded model weights (scripts/fetch_mobilesam.py)
 models/
 
+# COLMAP with CUDA, unzipped from its GitHub release (scripts/solve_poses.py --gpu)
+tools/
+
 # Session logs (scripts/run_sim_session.ps1)
 logs/
 

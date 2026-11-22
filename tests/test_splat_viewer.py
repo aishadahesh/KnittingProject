@@ -73,6 +73,20 @@ def test_a_crop_keeps_only_the_gaussians_over_the_part(tmp_path):
     assert np.allclose(np.sort(cropped["positions"][:, 0]), np.sort(positions[over, 0]))
 
 
+def test_a_crop_without_the_colour_test_keeps_a_two_colour_part_whole(tmp_path):
+    rng = np.random.default_rng(4)
+    world = np.c_[rng.uniform(0.244, 0.276, 4000), rng.uniform(0.561, 0.755, 4000), np.full(4000, 0.067)]
+    parser = {"transform": [[1.0, 0.0, 0.0, -0.26], [0.0, 1.0, 0.0, -0.66], [0.0, 0.0, 1.0, -0.12]], "scale": 23.0}
+    move = np.array(parser["transform"])
+    positions = (parser["scale"] * (world @ move[:, :3].T + move[:, 3])).astype(np.float32)
+    colours = np.where((np.floor(world[:, :2] / 0.003).sum(axis=1) % 5 == 0)[:, None], [0.2, 0.3, 0.8], [0.9, 0.85, 0.7])
+    write_full_splat(tmp_path / "splat.ply", positions, colours, np.full(4000, 3.0), np.full(4000, -6.0))
+    outline = [[0.24, 0.56], [0.28, 0.56], [0.28, 0.76], [0.24, 0.76]]
+    whole = gaussian_splatting.crop_splat(tmp_path / "splat.ply", tmp_path / "part.ply", outline, 0.067, parser, by_colour=False)
+    assert whole == {"kept": 4000, "other_colour": 0, "total": 4000}
+    assert gaussian_splatting.crop_splat(tmp_path / "splat.ply", tmp_path / "part.ply", outline, 0.067, parser)["other_colour"] > 0
+
+
 def test_a_neighbours_colour_is_dropped_but_a_knits_stripes_are_kept():
     rng = np.random.default_rng(3)
     xy = np.c_[rng.uniform(0.0, 0.03, 6000), rng.uniform(0.0, 0.08, 6000)]
