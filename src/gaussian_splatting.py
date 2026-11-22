@@ -1029,9 +1029,10 @@ def preview_mosaic(captures, fabric_z: float, fov_degrees: float = DEFAULT_FOV_D
 # ============================================================================
 
 SH_C0 = 0.28209479177387814
-# The viewer draws at most this many Gaussians - an even sample, which reads the same at preview
-# size and keeps a slider drag instant on a million-Gaussian splat.
-VIEWER_MAX_POINTS = 150_000
+# The viewer draws at most this many Gaussians - an even sample past it. At 150,000 the 40 parts'
+# joined fabric (1.39 M) showed one Gaussian in nine, scattered dots with gaps; its whole set is
+# depth-sorted in about 60 ms a frame, which still turns the view about 15 times a second.
+VIEWER_MAX_POINTS = 1_500_000
 # A Gaussian is drawn out to 2.5 sigma; one wider than this on screen is a blob at the eye, and skipped.
 VIEWER_MAX_RADIUS_PX = 80
 VIEWER_DEPTH_LAYERS = 24
