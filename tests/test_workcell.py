@@ -27,3 +27,14 @@ def test_the_fabric_centre_is_on_the_tilted_carton_top():
     sx, sy = workcell.cell()["surface_slope"]
     assert z == pytest.approx(sx * x + sy * y + workcell.cell()["carton"]["top_z_at_origin"])
     assert workcell.surface_z(0.0, 0.0, 1.0) == pytest.approx(sy)
+
+
+def test_part_colours_are_read_from_the_joined_fabric_and_empty_without_it(tmp_path, monkeypatch):
+    record = tmp_path / "fabric_splat.json"
+    monkeypatch.setattr(workcell, "FABRIC_SPLAT_JSON", record)
+    workcell.part_colours.cache_clear()
+    assert workcell.part_colours() == {}
+    record.write_text('{"parts": [{"part": "02", "colour": [0.62, 0.64, 0.70]}, {"part": "03"}]}', encoding="utf-8")
+    workcell.part_colours.cache_clear()
+    assert workcell.part_colours() == {2: (0.62, 0.64, 0.70)}
+    workcell.part_colours.cache_clear()

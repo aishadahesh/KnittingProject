@@ -2220,8 +2220,16 @@ def _draw_scene_hud_overlays(dl, state, world_scene, model_mat, disp_w, disp_h):
                 draw_gnomon(cam_gl, cam_rot, 0.032 * units_per_m, "CAM")
 
     if bool(world_scene.get('show_board', True)):
-        _draw_fabric_parts(dl, view_proj, scene_center, fc, units_per_m, disp_w, disp_h, ox, oy, vp_scale,
-                           state.get('teleop_fabric_part'), world_scene.get('part_views_xy') or [])
+        outlines = _draw_fabric_parts(dl, view_proj, scene_center, fc, units_per_m, disp_w, disp_h, ox, oy, vp_scale,
+                                      state.get('teleop_fabric_part'), world_scene.get('part_views_xy') or [],
+                                      state.get('scene_colour_part'))
+        # A click (a release with almost no drag - a drag steers the view) on a part shows its colour; anywhere else hides it.
+        clicked = (imgui.is_window_hovered() and not imgui.is_any_item_hovered()
+                   and imgui.is_mouse_released(imgui.MouseButton_.left)
+                   and imgui.get_io().mouse_drag_max_distance_sqr[0] <= CLICK_MAX_DRAG_PX ** 2)
+        if clicked:
+            mouse = imgui.get_mouse_pos()
+            state.scene_colour_part = next((number for number, outline in outlines.items() if _inside(outline, mouse)), None)
 
     rows = max(1, int(state.get('scanner_rows', 1)))
     cols = max(1, int(state.get('scanner_cols', 1)))
@@ -2257,9 +2265,20 @@ def _draw_scene_hud_overlays(dl, state, world_scene, model_mat, disp_w, disp_h):
     _hud_text(dl, ox + 10.0, oy + float(disp_h) * vp_scale - 22.0, status_col, status_line)
 
 
-def _draw_fabric_parts(dl, view_proj, scene_center, fc, units_per_m, disp_w, disp_h, ox, oy, vp_scale, target, views_xy):
+CLICK_MAX_DRAG_PX = 5.0
+
+
+def _inside(outline, point) -> bool:
+    """Whether `point` lies inside the convex `outline` (screen points in order, either way round)."""
+    sides = [(b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) for a, b in zip(outline, outline[1:] + outline[:1])]
+    return all(side >= 0.0 for side in sides) or all(side <= 0.0 for side in sides)
+
+
+def _draw_fabric_parts(dl, view_proj, scene_center, fc, units_per_m, disp_w, disp_h, ox, oy, vp_scale, target, views_xy,
+                       coloured):
     """Every mapped fabric part on the simulated carton: its outline, number and capture point (a dot at its
-    centre). The targeted part stands out, with a small circle on the fabric under each planned view."""
+    centre). The targeted part stands out, with a small circle on the fabric under each planned view, and the
+    `coloured` part carries a label with its colour as its splat shows it. Returns each shown part's screen outline."""
     top = workcell.cell()["carton"]["top_z_at_origin"]
     outline_col = imgui.get_color_u32((1.0, 0.86, 0.20, 0.85))
     target_col = imgui.get_color_u32((0.20, 1.0, 0.45, 1.0))
@@ -2272,20 +2291,42 @@ def _draw_fabric_parts(dl, view_proj, scene_center, fc, units_per_m, disp_w, dis
         scr, valid, _ = project_to_screen(scene_center + (points - fc) * units_per_m, view_proj, disp_w, disp_h)
         return [imgui.ImVec2(ox + float(x) * vp_scale, oy + float(y) * vp_scale) for x, y in scr], valid
 
+    outlines = {}
     for part in workcell.parts():
         targeted = part["number"] == target
         screen, valid = to_screen([*part["corners"], part["centre"][:2]])
         if not valid.all():
             continue
+        outlines[part["number"]] = screen[:4]
         for a, b in zip(screen[:4], screen[1:4] + screen[:1]):
             dl.add_line(a, b, target_col if targeted else outline_col, 3.0 if targeted else 1.5)
         dl.add_circle_filled(screen[4], 7.0 if targeted else 4.5, target_col if targeted else centre_col)
         _hud_text(dl, screen[4].x - 7.0, screen[4].y - 24.0, target_col if targeted else label_col, f"{part['number']:02d}")
+        if part["number"] == coloured:
+            _draw_part_colour(dl, screen[4], part["number"], workcell.part_colours().get(part["number"]))
     if views_xy:
         screen, valid = to_screen(views_xy)
         for point, ok in zip(screen, valid):
             if ok:
                 dl.add_circle(point, 4.0, view_col, 12, 1.5)
+    return outlines
+
+
+def _draw_part_colour(dl, anchor, number, colour) -> None:
+    """A callout from the part's centre: its number, a swatch of its colour and the colour's hex and RGB."""
+    box = imgui.ImVec2(anchor.x + 34.0, anchor.y - 78.0)
+    detail = ("no splat colour yet" if colour is None else
+              "#" + "".join(f"{int(round(255 * v)):02X}" for v in colour) + "  RGB " + " ".join(f"{int(round(255 * v))}" for v in colour))
+    text = f"Part {number:02d}\n{detail}"
+    size = imgui.calc_text_size(text)
+    far = imgui.ImVec2(box.x + size.x + (52.0 if colour is not None else 16.0), box.y + max(size.y, 36.0) + 12.0)
+    dl.add_line(anchor, imgui.ImVec2(box.x, far.y), imgui.get_color_u32((1.0, 1.0, 1.0, 0.9)), 2.0)
+    dl.add_rect_filled(box, far, imgui.get_color_u32((0.08, 0.08, 0.10, 0.92)), 6.0)
+    dl.add_rect(box, far, imgui.get_color_u32((1.0, 1.0, 1.0, 0.9)), 6.0, 0, 2.0)
+    if colour is not None:
+        dl.add_rect_filled(imgui.ImVec2(box.x + 8.0, box.y + 6.0), imgui.ImVec2(box.x + 44.0, far.y - 6.0),
+                           imgui.get_color_u32((*colour, 1.0)), 4.0)
+    dl.add_text(imgui.ImVec2(box.x + (52.0 if colour is not None else 8.0), box.y + 6.0), imgui.get_color_u32((1.0, 1.0, 1.0, 1.0)), text)
 
 
 def _camera_pose_line(state) -> str:

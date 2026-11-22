@@ -15,7 +15,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from paths import FABRIC_PARTS_JSON, WORKCELL_CARTON_JPG, WORKCELL_JSON
+from paths import FABRIC_PARTS_JSON, FABRIC_SPLAT_JSON, WORKCELL_CARTON_JPG, WORKCELL_JSON
 from persistence import write_json
 
 
@@ -93,6 +93,15 @@ def fabric_corners() -> np.ndarray:
     """The fabric's 4 corners (x, y) where it lies now."""
     (x0, x1), (y0, y1) = cell()["fabric"]["x"], cell()["fabric"]["y"]
     return place([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+
+
+@lru_cache(maxsize=1)
+def part_colours() -> dict[int, tuple[float, float, float]]:
+    """Each part's colour (RGB, 0-1) as its splat shows it (scripts/splat_parts.py); empty until the parts are splatted."""
+    if not FABRIC_SPLAT_JSON.exists():
+        return {}
+    parts = json.loads(FABRIC_SPLAT_JSON.read_text(encoding="utf-8"))["parts"]
+    return {int(part["part"]): tuple(part["colour"]) for part in parts if part.get("colour")}
 
 
 def part_centre(number) -> list[float] | None:

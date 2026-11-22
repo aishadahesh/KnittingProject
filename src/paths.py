@@ -67,6 +67,9 @@ SCANNER_DATA_DIR = PROJECT_ROOT / "scanner_data"
 # and the frames its gripper camera writes. TeleopApp reads these paths, so they must be absolute.
 SIM_CELL_DIR = SCANNER_DATA_DIR / "sim_cell"
 ROBOT_SCANS_DIR = PROJECT_ROOT / "robot_scans"
+# The fabric's parts' splats joined in the robot base frame, and each part's numbers and colour (scripts/splat_parts.py).
+FABRIC_SPLAT_PLY = ROBOT_SCANS_DIR / "fabric" / "fabric_splat.ply"
+FABRIC_SPLAT_JSON = FABRIC_SPLAT_PLY.with_suffix(".json")
 
 
 def resolve(path) -> Path:

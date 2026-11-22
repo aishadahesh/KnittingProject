@@ -845,6 +845,7 @@
       "teleop_fabric_z": null,
       "teleop_fabric_part": null,
       "teleop_tour_since": "",
+      "scene_colour_part": null,
       "teleop_grid_overlap": 0.3,
       "teleop_sweep_overlap": 0.65,
       "teleop_grid_views": 1,

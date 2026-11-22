@@ -484,3 +484,13 @@ def test_a_finished_run_selects_its_session_once_then_any_session_can_be_chosen(
     gui_captures._select_session(controller, root, "ur5_1_part00")
     frame()
     assert view.session == "ur5_1_part00"
+
+
+def test_a_click_finds_the_part_whose_screen_outline_holds_it():
+    import gui
+    from imgui_bundle import imgui
+
+    square = [imgui.ImVec2(10, 10), imgui.ImVec2(30, 10), imgui.ImVec2(30, 40), imgui.ImVec2(10, 40)]
+    assert gui._inside(square, imgui.ImVec2(20, 25))
+    assert gui._inside(square[::-1], imgui.ImVec2(20, 25))
+    assert not gui._inside(square, imgui.ImVec2(35, 25))

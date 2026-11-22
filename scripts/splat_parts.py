@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 import gaussian_splatting  # noqa: E402
 import hand_eye  # noqa: E402
+import paths  # noqa: E402
 import strand_equations  # noqa: E402
 import ur5_scan  # noqa: E402
 import workcell  # noqa: E402
@@ -46,7 +47,7 @@ NEIGHBOURS = 12
 MAX_FEATURES = 4096
 LOG = SCANS / "splat_parts.log"
 REPORT = SCANS / "splat_parts.csv"
-FABRIC = SCANS / "fabric" / "fabric_splat.ply"
+FABRIC = paths.FABRIC_SPLAT_PLY
 
 
 def say(text: str) -> None:
@@ -126,13 +127,16 @@ def merge(work: list[tuple[dict, Path]], since: str) -> int:
         if not np.allclose(move[:, :3], np.eye(3)):
             raise RuntimeError(f"part {part['number']:02d}: its splat is rotated from the robot frame; merging would need the "
                                "Gaussians' orientations and colour harmonics turned")
-        table = gaussian_splatting.load_splat_ply(cut, thin=False)["table"].copy()
+        splat = gaussian_splatting.load_splat_ply(cut, thin=False)
+        table = splat["table"].copy()
         for axis, name in enumerate("xyz"):
             table[name] = table[name] / scale - move[axis, 3]
         for axis in range(3):
             table[f"scale_{axis}"] -= np.log(scale)
         tables.append(table)
-        parts.append({**report_row(part["number"], folder), "gaussians": len(table),
+        colour = part_colour(splat)
+        parts.append({**report_row(part["number"], folder), "gaussians": len(table), "colour": [round(float(v), 3) for v in colour],
+                      "colour_hex": "#" + "".join(f"{int(round(255 * v)):02x}" for v in colour),
                       "corners": [[round(float(x), 4), round(float(y), 4)] for x, y in part["corners"]]})
     joined = np.concatenate(tables)
     FABRIC.parent.mkdir(exist_ok=True)
@@ -141,6 +145,13 @@ def merge(work: list[tuple[dict, Path]], since: str) -> int:
                                              "parts": parts}, indent=1)
     write_json(FABRIC.parent / strand_equations.SCALE_FILE, {"mm_per_unit": 1000.0, "source": "robot base frame, metres"})
     return len(joined)
+
+
+def part_colour(splat: dict) -> np.ndarray:
+    """The part's typical colour (RGB, 0-1): the per-channel median of its solid Gaussians' base colours, so a knit's
+    light and dark stripes meet in between and a few floaters cannot move it."""
+    solid = splat["opacity"] > 0.5
+    return np.median(splat["colours"][solid if solid.sum() >= 100 else slice(None)], axis=0)
 
 
 def pose_report(folder: Path) -> dict:
