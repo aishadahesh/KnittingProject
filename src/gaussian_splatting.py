@@ -1093,6 +1093,24 @@ def load_splat_ply(path, thin: bool = True) -> dict[str, np.ndarray]:
     return splat
 
 
+def sh_colours(table: np.ndarray, directions: np.ndarray) -> np.ndarray:
+    """(n, 3) sRGB colours in 0-1 that a splat PLY's degree-3 spherical harmonics give each Gaussian seen along
+    `directions` (n, 3): unit vectors from the camera to the Gaussian, in the PLY's frame. f_rest is channel-major."""
+    x, y, z = directions.T
+    xx, yy, zz = x * x, y * y, z * z
+    basis = np.stack([
+        np.full_like(x, SH_C0), -0.4886025119029199 * y, 0.4886025119029199 * z, -0.4886025119029199 * x,
+        1.0925484305920792 * x * y, -1.0925484305920792 * y * z, 0.31539156525252005 * (2 * zz - xx - yy),
+        -1.0925484305920792 * x * z, 0.5462742152960396 * (xx - yy),
+        -0.5900435899266435 * y * (3 * xx - yy), 2.890611442640554 * x * y * z, -0.4570457994644658 * y * (4 * zz - xx - yy),
+        0.3731763325901154 * z * (2 * zz - 3 * xx - 3 * yy), -0.4570457994644658 * x * (4 * zz - xx - yy),
+        1.445305721320277 * z * (xx - yy), -0.5900435899266435 * x * (xx - 3 * yy)], axis=1)
+    dc = np.stack([table[f"f_dc_{c}"] for c in range(3)], axis=1)
+    rest = np.stack([table[f"f_rest_{k}"] for k in range(45)], axis=1).reshape(-1, 3, 15)
+    coefficients = np.concatenate([dc[:, :, None], rest], axis=2)
+    return np.clip(0.5 + np.einsum("nk,nck->nc", basis, coefficients), 0.0, 1.0)
+
+
 def _covariances(scales: np.ndarray, quaternion: np.ndarray) -> np.ndarray:
     """Each Gaussian's 3x3 covariance from its axis scales and orientation (w, x, y, z)."""
     q = quaternion / np.maximum(np.linalg.norm(quaternion, axis=1, keepdims=True), 1e-9)
