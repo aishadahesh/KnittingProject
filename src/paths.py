@@ -46,6 +46,9 @@ WORKCELL_CARTON_JPG = ASSETS_DIR / "workcell_carton.jpg"
 # The fabric's numbered parts found in that photo (scripts/map_fabric_parts.py), in the robot base frame.
 FABRIC_PARTS_JSON = CONFIG_DIR / "fabric_parts.json"
 
+# The USB microscope on the flange: its lens offset from the tool axis and its image scale (scripts/microscope_scan.py).
+MICROSCOPE_JSON = CONFIG_DIR / "microscope.json"
+
 # Downloaded model weights - fetched by scripts, never committed. MobileSAM is the fabric
 # check's segmentation model (scripts/fetch_mobilesam.py).
 MODELS_DIR = PROJECT_ROOT / "models"

@@ -1,0 +1,21 @@
+{
+  "camera_name": "USB2.0 UVC PC Camera",
+  "lens_offset_tool_m": [
+    -0.00023999999999999998,
+    -0.00033
+  ],
+  "lens_below_flange_m": 0.076,
+  "flange_to_focus_m": 0.0871,
+  "pixels_per_mm": [
+    [
+      -18.41,
+      -259.95
+    ],
+    [
+      -263.84,
+      12.6
+    ]
+  ],
+  "measured_at": "2026-12-09 free drive: flange z 0.158 with the lens 16 mm over the cloth (surface 0.066) and sharp; lens_below from that pose, not the scad 0.109; lens offset still to be refitted",
+  "frame": "lens_below_flange_m: the lens face under the flange along the tool axis, 0.025 before the re-seat and 0.019 after (inferred from the new focus height); lens_offset_tool_m: flange axis to lens axis in the tool frame (x, y), fitted from the image drift of wrist turns over fabric part 10 and checked to 0.4 mm at +-60 deg; flange_to_focus_m: along the tool axis from the flange to the focused spot, fitted by --fit-pivot over part 10 (tilt drift 0 +-1.5 mm); the cloth is then 3.8 mm in front of the lens face; pixels_per_mm: image shift in px per mm of lens travel along base x and y with the tool pointing down"
+}
