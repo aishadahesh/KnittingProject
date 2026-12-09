@@ -1,5 +1,15 @@
 # Next
 
+## Microscope orbit scan of part 10: paused (Dec 9)
+
+- State: the USB microscope (about 11 cm, `hardware/microscope_holder/microscope_mount_A_through_plate`) is calibrated in `config/microscope.json` and `scripts/microscope_scan.py` runs the calibration, the reach check and the orbit; the arm was returned Home and the scan stopped before any orbit view was captured.
+- Calibration (Dec 9): about 262 px/mm, focus at flange z 0.153-0.155 m. The wheel is still at the old 11 mm setting; the planned 30 mm re-set (for tilts up to about 60 degrees) never took effect. Offset and pivot rounds correlated weakly (offset matches 0.80, 0.00, 0.14; pivot errors up to 3.8 mm), so refit them after any focus change.
+- Planned scan: `uv run python scripts/microscope_scan.py --parts 10 --raise 0.006 --tilts 12 24 36 48 --azimuths 48 --reach`, then the same with `--views <folder>/reachable.json`; reach passed 381 of 381 points. Expect sharp views only up to about 34 degrees at the 11 mm setting. The estimate is 75-90 minutes.
+- Aim: without `--at` the scan targets part 10's centre from `workcell`; the fixed `--at -0.0806 0.5579` target was where the board once stood and missed part 10. Check the lens is over part 10 during the first sweep, and that the board plus its plastic backing (`--raise 0.006`) is in place.
+- Blocker: the camera (`USB2.0 UVC PC Camera`) dropped out during sweeps four times and one run stalled for 9 minutes, though it streamed 762 frames over 2 minutes with the arm idle. Give the cable slack along the whole arm path first. A move now times out after 5 s plus twice its travel time, and each sweep step is logged.
+- After a killed scan the controller keeps a stale script: send the dashboard `stop` (port 29999), then Home with the guarded `move_home`.
+- Not yet done: the app's tool offset and collision capsules still assume the endoscope, and the 3D model still draws the endoscope mount.
+
 ## Parts splats: done (Nov 21)
 
 - All 40 parts of the Nov 19 real-arm tour are splatted by `scripts/splat_parts.py --since ur5_20261119_125728`: per part `splat_dataset_colmap`, `splat_output_colmap` (held-out PSNR 22.7-25.6 dB, median 24.1) and `export/splat_partNN.ply`; numbers in `robot_scans/splat_parts.csv`.
