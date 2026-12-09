@@ -48,6 +48,7 @@ FORCE_LIMIT_N = 4.0
 SWEEP_SPAN = 0.045
 SWEEP_STEP = 0.00025
 CAMERA_TIMEOUT_S = 5.0
+MOVE_SLACK_S, MOVE_SLACK_FACTOR = 5.0, 2.0
 LATERAL_RANGE, LATERAL_STEP, LATERAL_RAMP_DEG = 0.006, 0.0005, 8
 MIN_START_Z = 0.45
 MIN_PEAK_SHARPNESS = 500.0
@@ -152,7 +153,13 @@ def main() -> None:
         pose = [*map(float, tcp), *cv2.Rodrigues(R)[0].ravel().tolist()]
         if not arm.pose_within_limits(pose):
             raise RuntimeError(f"pose outside limits: {np.round(pose, 3)}")
-        arm.control.moveL(pose, speed, ACCELERATION, False)
+        timeout = MOVE_SLACK_S + MOVE_SLACK_FACTOR * float(np.linalg.norm(np.array(pose[:3]) - arm.receive.getActualTCPPose()[:3])) / speed
+        mover = threading.Thread(target=arm.control.moveL, args=(pose, speed, ACCELERATION, False), daemon=True)
+        mover.start()
+        mover.join(timeout)
+        if mover.is_alive():
+            arm.control.stopL(2.0)
+            raise RuntimeError(f"move did not finish in {timeout:.0f} s, target {np.round(pose[:3], 4)}")
         time.sleep(SETTLE_S)
 
     cloth_top = workcell.cell()["carton"]["top_z_at_origin"] + args.raised
@@ -211,6 +218,7 @@ def main() -> None:
             shot = frame()
             readings.append(sharpness(shot))
             cv2.imwrite(str(args.out / f"focus_z{z:.3f}_s{readings[-1]:.0f}.png"), shot)
+            print(f"    {datetime.now():%H:%M:%S} flange z {z:.4f} sharpness {readings[-1]:.0f}", flush=True)
             peak = max(readings)
             if len(readings) > 3 and peak > max(3 * readings[0], MIN_PEAK_SHARPNESS) and readings[-1] < 0.85 * peak:
                 break
