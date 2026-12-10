@@ -29,7 +29,11 @@ MASK_BLUR_PX = 25
 MOSAIC_ENERGY_BLUR_PX = 4
 
 
-def load(folder: Path, min_sharpness: float):
+def rotate(axis, angle: float) -> np.ndarray:
+    return cv2.Rodrigues(np.array(axis) * angle)[0]
+
+
+def load(folder: Path, min_sharpness: float, rig: Path | None = None, max_tilt: float = 90.0):
     config = json.loads(MICROSCOPE_JSON.read_text(encoding="utf-8"))
     records = json.loads((folder / "poses.json").read_text(encoding="utf-8"))
     home = next(r for r in records if r["tilt_deg"] == 0.0)
@@ -39,7 +43,14 @@ def load(folder: Path, min_sharpness: float):
     axes = np.vstack([u @ vt, [0.0, 0.0]])
     x_base, y_base = np.append(axes[0], 0.0), np.append(axes[1], 0.0)
     camera_in_tool = R0.T @ np.column_stack([x_base, y_base, np.cross(x_base, y_base)])
-    return config, [r for r in records if r["sharpness"] >= min_sharpness], camera_in_tool, float(np.sqrt(abs(np.linalg.det(scale)))) * 1000
+    px_per_m = float(np.sqrt(abs(np.linalg.det(scale)))) * 1000
+    if rig:
+        fit = json.loads(rig.read_text(encoding="utf-8"))
+        depth_mm = fit["f_px"] / px_per_m * 1000
+        config = {**config, "lens_offset_tool_m": [fit["ox_mm"] * 1e-3, fit["oy_mm"] * 1e-3], "flange_to_focus_m": (fit["zc_mm"] + depth_mm) * 1e-3}
+        camera_in_tool = camera_in_tool @ rotate([0, 0, 1], fit["roll_rad"]) @ rotate([1, 0, 0], fit["a_rad"]) @ rotate([0, 1, 0], fit["b_rad"])
+        config["depth_m"] = depth_mm * 1e-3
+    return config, [r for r in records if r["sharpness"] >= min_sharpness and r["tilt_deg"] <= max_tilt], camera_in_tool, px_per_m
 
 
 def camera_to_world(record, config, camera_in_tool, depth) -> np.ndarray:
@@ -63,22 +74,23 @@ def focus_mask(shot: np.ndarray) -> np.ndarray:
 
 
 def export(folder: Path, args) -> None:
-    config, records, camera_in_tool, px_per_m = load(folder, args.min_sharpness)
-    out = folder / f"splat_dataset_d{round(args.depth * 1000)}"
+    config, records, camera_in_tool, px_per_m = load(folder, args.min_sharpness, args.rig, args.max_tilt)
+    depth = config.get("depth_m", args.depth)
+    out = folder / f"splat_dataset_{args.rig.stem if args.rig else 'd' + str(round(depth * 1000))}_t{args.max_tilt:.0f}"
     (out / "images").mkdir(parents=True, exist_ok=True)
     (out / "masks").mkdir(exist_ok=True)
-    K = intrinsics(px_per_m, args.depth, 640, 480)
+    K = intrinsics(px_per_m, depth, 640, 480)
     frames = []
     for record in records:
         shot = cv2.imread(str(folder / record["file"]))
         cv2.imwrite(str(out / "images" / record["file"]), shot)
         write_json(out / "images" / f"{Path(record['file']).stem}.json", {"path": record["file"], "sharpness": record["sharpness"]})
         cv2.imwrite(str(out / "masks" / record["file"]), focus_mask(shot))
-        c2w = camera_to_world(record, config, camera_in_tool, args.depth) @ _CV_TO_GL
+        c2w = camera_to_world(record, config, camera_in_tool, depth) @ _CV_TO_GL
         frames.append({"file_path": f"images/{record['file']}", "mask_path": f"masks/{record['file']}", "transform_matrix": c2w.tolist()})
     write_json(out / "transforms.json", {
         "camera_model": "PINHOLE", "fl_x": K[0, 0], "fl_y": K[1, 1], "cx": K[0, 2], "cy": K[1, 2], "w": 640, "h": 480,
-        "depth_m": args.depth, "frames": frames}, indent=2)
+        "depth_m": depth, "frames": frames}, indent=2)
     print(f"{len(frames)} views in {out}", flush=True)
 
 
@@ -101,8 +113,9 @@ def mosaic(folder: Path, args) -> None:
     focus + R_camera [(u - cx), (v - cy), 0] / pixels_per_m; the cloth is there wherever the pixel is sharp. So the
     spot of a view that is in focus is a surface sample at a known position, whatever the camera-to-focus distance.
     """
-    config, records, camera_in_tool, px_per_m = load(folder, args.min_sharpness)
+    config, records, camera_in_tool, px_per_m = load(folder, args.min_sharpness, args.rig, args.max_tilt)
     cell = args.cell_um * 1e-6
+    tag = args.rig.stem if args.rig else "arm"
     corners = np.array([[u, v, 0.0] for u in (0, 640) for v in (0, 480)]) - [320, 240, 0]
     views = []
     for record in records:
@@ -131,9 +144,9 @@ def mosaic(folder: Path, args) -> None:
           f"{np.nanmin(height) * 1e3:.2f} to {np.nanmax(height) * 1e3:.2f} mm", flush=True)
     filled = cv2.inpaint(colour, (~seen).astype(np.uint8) * 255, 3, cv2.INPAINT_TELEA)
     relief = np.where(seen, (height - np.nanpercentile(height, 2)) / (np.nanpercentile(height, 98) - np.nanpercentile(height, 2)), 0).clip(0, 1)
-    cv2.imwrite(str(folder / "mosaic.png"), filled)
-    cv2.imwrite(str(folder / "height.png"), np.where(seen[..., None], cv2.applyColorMap((relief * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS), 0))
-    np.save(folder / "height.npy", height)
+    cv2.imwrite(str(folder / f"mosaic_{tag}.png"), filled)
+    cv2.imwrite(str(folder / f"height_{tag}.png"), np.where(seen[..., None], cv2.applyColorMap((relief * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS), 0))
+    np.save(folder / f"height_{tag}.npy", height)
 
 
 def main() -> None:
@@ -143,6 +156,8 @@ def main() -> None:
     parser.add_argument("--min-sharpness", type=float, default=100.0)
     parser.add_argument("--mosaic", action="store_true", help="instead of exporting: fuse the sharp spots into mosaic.png and height.png")
     parser.add_argument("--cell-um", type=float, default=8.0)
+    parser.add_argument("--max-tilt", type=float, default=90.0, help="leave out views tilted more than this, degrees: their pose errors grow with the tilt")
+    parser.add_argument("--rig", type=Path, help="a fitted rig json (zc_mm, ox_mm, oy_mm, roll_rad, a_rad, b_rad, f_px): its lens offset, camera axis and distance replace the calibration's")
     parser.add_argument("--attach-masks", type=Path, metavar="SOLVED", help="instead of exporting: add the masks of the arm dataset at --depth to this pose-solved dataset")
     args = parser.parse_args()
     if args.mosaic:
