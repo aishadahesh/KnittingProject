@@ -49,6 +49,7 @@ SWEEP_SPAN = 0.045
 SWEEP_STEP = 0.00025
 CAMERA_TIMEOUT_S = 5.0
 MOVE_SLACK_S, MOVE_SLACK_FACTOR = 5.0, 2.0
+CAMERA_REAPPEAR_TRIES = 20
 LATERAL_RANGE, LATERAL_STEP, LATERAL_RAMP_DEG = 0.006, 0.0005, 8
 MIN_START_Z = 0.45
 MIN_PEAK_SHARPNESS = 500.0
@@ -95,7 +96,12 @@ def orbit_plan(tilts, count: int) -> list[tuple[float, float, bool]]:
 def open_camera(name: str) -> cv2.VideoCapture:
     from pygrabber.dshow_graph import FilterGraph
 
-    camera = cv2.VideoCapture(FilterGraph().get_input_devices().index(name), cv2.CAP_DSHOW)
+    for _ in range(CAMERA_REAPPEAR_TRIES):
+        devices = FilterGraph().get_input_devices()
+        if name in devices:
+            break
+        time.sleep(1.0)
+    camera = cv2.VideoCapture(devices.index(name), cv2.CAP_DSHOW)
     if not camera.isOpened():
         raise SystemExit(f"{name} did not open")
     return camera
