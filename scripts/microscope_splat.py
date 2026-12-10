@@ -62,7 +62,7 @@ def focus_mask(shot: np.ndarray) -> np.ndarray:
 
 def export(folder: Path, args) -> None:
     config, records, camera_in_tool, px_per_m = load(folder, args.min_sharpness)
-    out = folder / "splat_dataset"
+    out = folder / f"splat_dataset_d{round(args.depth * 1000)}"
     (out / "images").mkdir(parents=True, exist_ok=True)
     (out / "masks").mkdir(exist_ok=True)
     K = intrinsics(px_per_m, args.depth, 640, 480)
