@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from persistence import write_json  # noqa: E402
 
 MASK_RELATIVE_SHARPNESS = 0.2
 MASK_BLUR_PX = 25
+MOSAIC_ENERGY_BLUR_PX = 4
 
 
 def load(folder: Path, min_sharpness: float):
@@ -70,6 +72,7 @@ def export(folder: Path, args) -> None:
     for record in records:
         shot = cv2.imread(str(folder / record["file"]))
         cv2.imwrite(str(out / "images" / record["file"]), shot)
+        write_json(out / "images" / f"{Path(record['file']).stem}.json", {"path": record["file"], "sharpness": record["sharpness"]})
         cv2.imwrite(str(out / "masks" / record["file"]), focus_mask(shot))
         c2w = camera_to_world(record, config, camera_in_tool, args.depth) @ _CV_TO_GL
         frames.append({"file_path": f"images/{record['file']}", "mask_path": f"masks/{record['file']}", "transform_matrix": c2w.tolist()})
@@ -79,13 +82,75 @@ def export(folder: Path, args) -> None:
     print(f"{len(frames)} views in {out}", flush=True)
 
 
+def attach_masks(arm_dataset: Path, solved: Path) -> None:
+    """Give a pose-solved dataset (scripts/solve_poses.py --session <arm dataset>\\images) the arm dataset's masks."""
+    (solved / "masks").mkdir(exist_ok=True)
+    transforms = json.loads((solved / "transforms.json").read_text(encoding="utf-8"))
+    for frame in transforms["frames"]:
+        name = Path(frame["file_path"]).name
+        shutil.copy2(arm_dataset / "masks" / name, solved / "masks" / name)
+        frame["mask_path"] = f"masks/{name}"
+    write_json(solved / "transforms.json", transforms, indent=2)
+    print(f"{len(transforms['frames'])} masks attached", flush=True)
+
+
+def mosaic(folder: Path, args) -> None:
+    """Top-down colour picture and height map of the cloth, each cell from the view that saw it sharpest.
+
+    A pixel's ray meets the focal plane, which holds the focus point and stands square to the camera's axis, at
+    focus + R_camera [(u - cx), (v - cy), 0] / pixels_per_m; the cloth is there wherever the pixel is sharp. So the
+    spot of a view that is in focus is a surface sample at a known position, whatever the camera-to-focus distance.
+    """
+    config, records, camera_in_tool, px_per_m = load(folder, args.min_sharpness)
+    cell = args.cell_um * 1e-6
+    corners = np.array([[u, v, 0.0] for u in (0, 640) for v in (0, 480)]) - [320, 240, 0]
+    views = []
+    for record in records:
+        tcp = np.array(record["tcp_pose"])
+        R = cv2.Rodrigues(tcp[3:])[0]
+        views.append((record, R @ camera_in_tool, tcp[:3] + R @ [*config["lens_offset_tool_m"], config["flange_to_focus_m"]]))
+    reach = np.vstack([focus + (axes @ (corners / px_per_m).T).T for _, axes, focus in views])
+    low, high = reach[:, :2].min(0), reach[:, :2].max(0)
+    size = np.ceil((high - low) / cell).astype(int) + 1
+    best, height = np.zeros(size[::-1], np.float32), np.full(size[::-1], np.nan, np.float32)
+    colour = np.zeros((*size[::-1], 3), np.uint8)
+    u, v = np.meshgrid(np.arange(640) - 320.0, np.arange(480) - 240.0)
+    plane = np.stack([u, v, np.zeros_like(u)], -1).reshape(-1, 3) / px_per_m
+    for record, axes, focus in views:
+        shot = cv2.imread(str(folder / record["file"]))
+        energy = cv2.GaussianBlur(np.abs(cv2.Laplacian(cv2.cvtColor(shot, cv2.COLOR_BGR2GRAY), cv2.CV_32F)), (0, 0), MOSAIC_ENERGY_BLUR_PX).ravel()
+        keep = energy >= MASK_RELATIVE_SHARPNESS * energy.max()
+        points = focus + plane[keep] @ axes.T
+        x, y = np.floor((points[:, :2] - low) / cell).astype(int).T
+        better = energy[keep] > best[y, x]
+        best[y[better], x[better]] = energy[keep][better]
+        height[y[better], x[better]] = points[better, 2]
+        colour[y[better], x[better]] = shot.reshape(-1, 3)[keep][better]
+    seen = best > 0
+    print(f"{seen.mean() * 100:.0f} % of {size[0]} x {size[1]} cells ({args.cell_um:g} um) seen, height range "
+          f"{np.nanmin(height) * 1e3:.2f} to {np.nanmax(height) * 1e3:.2f} mm", flush=True)
+    filled = cv2.inpaint(colour, (~seen).astype(np.uint8) * 255, 3, cv2.INPAINT_TELEA)
+    relief = np.where(seen, (height - np.nanpercentile(height, 2)) / (np.nanpercentile(height, 98) - np.nanpercentile(height, 2)), 0).clip(0, 1)
+    cv2.imwrite(str(folder / "mosaic.png"), filled)
+    cv2.imwrite(str(folder / "height.png"), np.where(seen[..., None], cv2.applyColorMap((relief * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS), 0))
+    np.save(folder / "height.npy", height)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--depth", type=float, default=0.03, help="camera-to-focus distance in metres; the splat's held-out PSNR tells which fits")
     parser.add_argument("--min-sharpness", type=float, default=100.0)
+    parser.add_argument("--mosaic", action="store_true", help="instead of exporting: fuse the sharp spots into mosaic.png and height.png")
+    parser.add_argument("--cell-um", type=float, default=8.0)
+    parser.add_argument("--attach-masks", type=Path, metavar="SOLVED", help="instead of exporting: add the masks of the arm dataset at --depth to this pose-solved dataset")
     args = parser.parse_args()
-    export(args.folder, args)
+    if args.mosaic:
+        mosaic(args.folder, args)
+    elif args.attach_masks:
+        attach_masks(args.folder / f"splat_dataset_d{round(args.depth * 1000)}", args.attach_masks)
+    else:
+        export(args.folder, args)
 
 
 if __name__ == "__main__":
