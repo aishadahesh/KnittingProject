@@ -2,12 +2,11 @@
 
 ## Microscope orbit scan of part 10: captured (Dec 10)
 
-- State: the USB microscope (about 11 cm, `hardware/microscope_holder/microscope_mount_A_through_plate`) is calibrated in `config/microscope.json`. The Dec 10 orbit of part 10 is in `robot_scans/microscope_orbit_20261210_114741` (193 views at tilts 12/24/36/48, 48 azimuths, 105 MB, not in Git): tilts 12-36 are sharp (mean sharpness 1400-1700), all 48 views at tilt 48 are blurred (about 12). The arm is Home.
-- Calibration (Dec 9): about 262 px/mm, focus at flange z 0.153-0.155 m. The wheel is still at the old 11 mm setting; the planned 30 mm re-set (for tilts up to about 60 degrees) never took effect. Offset and pivot rounds correlated weakly (offset matches 0.80, 0.00, 0.14; pivot errors up to 3.8 mm), so refit them after any focus change.
-- Command used: `uv run python scripts/microscope_scan.py --parts 10 --raise 0.006 --tilts 12 24 36 48 --azimuths 48 --reach`, then the same with `--views <folder>/reachable.json`; reach passed 381 of 381 points. The scan took about an hour; next: build the model from the sharp views, or re-set the wheel to about 30 mm and recalibrate for steeper tilts.
-- Aim: without `--at` the scan targets part 10's centre from `workcell`; the fixed `--at -0.0806 0.5579` target was where the board once stood and missed part 10. Check the lens is over part 10 during the first sweep, and that the board plus its plastic backing (`--raise 0.006`) is in place.
-- Blocker: the camera (`USB2.0 UVC PC Camera`) dropped out during sweeps four times and one run stalled for 9 minutes, though it streamed 762 frames over 2 minutes with the arm idle. Give the cable slack along the whole arm path first. A move now times out after 5 s plus twice its travel time, and each sweep step is logged.
-- After a killed scan the controller keeps a stale script: send the dashboard `stop` (port 29999), then Home with the guarded `move_home`.
+- State: the USB microscope (about 11 cm, `hardware/microscope_holder/microscope_mount_A_through_plate`) is calibrated at the wider focus the user set in free drive (flange z 0.160 m, about 155 px/mm, lens offset (0.72, -0.56) mm, `flange_to_focus_m` 0.094, all in `config/microscope.json`). The orbit of part 10 is in `robot_scans/microscope_orbit_20261210_131648` (not in Git): 193 views at tilts 15/30/45/55 with 48 azimuths. Tilts 15, 30 and 45 are all sharp (mean sharpness 2267, 2474, 1995); tilt 55 is mostly soft (mean 82, 10 of 48 above 100). The arm is Home.
+- Command used: `uv run python scripts/microscope_scan.py --parts 10 --raise 0.006 --tilts 15 30 45 55 --azimuths 48 --reach`, then the same with `--views <folder>/reachable.json` (add `--resume <folder>` to continue an interrupted run). Aim without `--at` so the scan targets part 10's centre from `workcell`.
+- The pivot fit is noisy (tilt errors of a few mm between azimuths); the per-view axis search covers it.
+- Wi-Fi and the controller drop out now and then: reconnect `TP-Link_CD91`, send the dashboard `stop` (port 29999) after a killed scan, then Home with the guarded `move_home`. The camera can vanish from Windows for a moment after a run, so `open_camera` waits for it; a full unplug means reseating the cable. A move times out after 5 s plus twice its travel time.
+- Next: build the model of part 10's details from the sharp views.
 - Not yet done: the app's tool offset and collision capsules still assume the endoscope, and the 3D model still draws the endoscope mount.
 
 ## Parts splats: done (Nov 21)
