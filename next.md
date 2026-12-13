@@ -1,5 +1,14 @@
 # Next
 
+## Microscope: parts 6, 8, 9 and the 3D stitch model (Dec 13)
+
+- Goal (the user's): a controllable 3D model of the knit that is recoloured on the model itself (not by image editing) and duplicated at will, so the mosaic seams do not matter and a continuous top-down mosaic is dropped. The fabric is knitted in four yarn colours (red, yellow, blue, black); the 40 parts share one stitch structure and differ in colour pattern, so the model is one stitch template plus a colour index per stitch. Stitch repeat of part 10: 1.12 mm along the row by 0.84 mm across.
+- Top-down focus-stack mosaics (`scripts/microscope_scan.py --mosaic N --raise 0.006 --tiles 3 --stack-step 0.3`) of parts 6, 8, 9 are in `robot_scans/microscope_20261213_115236`, `..._115806`, `..._120324` (81 frames each); part 10's 4 x 4 mosaic is `microscope_20261213_110355` (`scripts/microscope_mosaic.py` assembles one).
+- Calibration at the current focus wheel (Dec 13, board under Home, `config/microscope.json`): 178.6 px/mm, lens offset (0.93, -0.68) mm, `flange_to_focus_m` 0.0908. The Dec 10 orbit of part 10 was shot at 155.2 px/mm (use `microscope_splat.py --px-per-mm 155.2 --rig rig_tilt.json`). Measured camera model: distance about 42-49 mm, axis tilt about 0.9 degrees.
+- Tilted orbits of parts 6, 8, 9 (tilts 15/30/45, 24 azimuths, `robot_scans/microscope_orbit_part<N>_<time>`) were started from a shell loop; check each folder's poses.json for how many views it holds, and the controller for a stale script, before trusting it. The focus wheel is to be raised later for a wider view, which needs a new calibration.
+- Next: label each stitch's colour per tile (four classes), fit one shared 3D stitch to parts 6, 8, 9 and 10 (tilted views corrected for the camera tilt), then build the parametric model with colour per stitch.
+- The repo has no README.md (AGENTS.md points to one); `onboarding.md` exists.
+
 ## Microscope orbit scan of part 10: captured (Dec 10)
 
 - State: the USB microscope (about 11 cm, `hardware/microscope_holder/microscope_mount_A_through_plate`) is calibrated at the wider focus the user set in free drive (flange z 0.160 m, about 155 px/mm, lens offset (0.72, -0.56) mm, `flange_to_focus_m` 0.094, all in `config/microscope.json`). The orbit of part 10 is in `robot_scans/microscope_orbit_20261210_131648` (not in Git): 193 views at tilts 15/30/45/55 with 48 azimuths. Tilts 15, 30 and 45 are all sharp (mean sharpness 2267, 2474, 1995); tilt 55 is mostly soft (mean 82, 10 of 48 above 100). The arm is Home.
