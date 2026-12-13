@@ -3,7 +3,7 @@
     uv run python scripts\\microscope_ropes.py SPLAT_OUTPUT SPLAT_DATASET [--show 0] [--out FOLDER]
 
 The cleaned splat is laid flat and put in millimetres, and each Gaussian gets a yarn colour (red, yellow, blue, black; the white
-fuzz and anything unclear are left out). The ropes are laid on a lattice - stitch width and row pitch, a rotation, a shift,
+fuzz is left out, and a shaded or washed-out Gaussian takes the majority colour of its nearest neighbours). The ropes are laid on a lattice - stitch width and row pitch, a rotation, a shift,
 and whether the picture is mirrored - and every stitch takes the colour whose Gaussians lie nearest its loop, so the pattern
 is found by the fit and not assumed. The fit minimises how far each stitch's loop is from the Gaussians of its colour, plus how
 far the Gaussians are from the nearest rope. `--show` lists the colours drawn (default: all four), e.g. only red to look at the
@@ -32,14 +32,15 @@ import strand_equations  # noqa: E402
 COLOURS = ("red", "yellow", "blue", "black")
 MIN_OPACITY, MIN_CHROMA = 0.3, 25.0
 RED_HUES, BLUE_HUES, YELLOW_HUES = (340.0, 70.0), (250.0, 320.0), (80.0, 130.0)
-BLACK_LIGHTNESS = 28.0
+BLACK_LIGHTNESS, FUZZ_LIGHTNESS = 28.0, 70.0
+NEIGHBOURS, NEIGHBOUR_MM = 7, 0.12
 NEAR_MM = 0.3
 UNEXPLAINED_MM = 0.2
 REVERSE_WEIGHT = 0.5
 SEARCH_ROTATIONS_DEG, SEARCH_PHASES = np.arange(-8, 9, 2), (6, 4)
-START_SHAPE = {"width": 0.55, "pitch": 0.43, "loop": 0.3, "bulge": 0.35, "depth": 0.15, "radius": 0.15}
+START_SHAPE = {"width": 0.55, "pitch": 0.43, "loop": 0.3, "bulge": 0.35, "depth": 0.15, "z0": 0.1}
 PARAMETERS = tuple(START_SHAPE)
-BOUNDS = {"width": (0.45, 0.75), "pitch": (0.3, 0.6), "loop": (0.1, 1.4), "bulge": (0.1, 0.6), "depth": (0.02, 0.4), "radius": (0.1, 0.25)}
+BOUNDS = {"width": (0.45, 0.75), "pitch": (0.3, 0.6), "loop": (0.1, 1.4), "bulge": (0.1, 0.6), "depth": (0.02, 0.4), "z0": (-0.5, 0.5)}
 PALETTE_BGR = {0: (60, 70, 230), 1: (120, 230, 240), 2: (230, 130, 70), 3: (150, 150, 150)}
 
 
@@ -59,7 +60,14 @@ def load_patch(run: Path, dataset: Path):
     colour[coloured & (hue > YELLOW_HUES[0]) & (hue < YELLOW_HUES[1])] = 1
     colour[coloured & (hue > BLUE_HUES[0]) & (hue < BLUE_HUES[1])] = 2
     colour[(lab[:, 0] < BLACK_LIGHTNESS) & (chroma < MIN_CHROMA)] = 3
-    colour[splat["opacity"] < MIN_OPACITY] = -1
+    opaque = splat["opacity"] >= MIN_OPACITY
+    colour[~opaque] = -1
+    shaded = np.flatnonzero((colour < 0) & opaque & (lab[:, 0] <= FUZZ_LIGHTNESS))
+    known = np.flatnonzero(colour >= 0)
+    distance, nearest = cKDTree(points[known]).query(points[shaded], NEIGHBOURS)
+    votes = np.where(distance <= NEIGHBOUR_MM, colour[known][nearest], -1)
+    counts = np.stack([(votes == k).sum(axis=1) for k in range(len(COLOURS))], axis=1)
+    colour[shaded] = np.where(counts.max(axis=1) * 2 > NEIGHBOURS, counts.argmax(axis=1), -1)
     return points, colour
 
 
@@ -79,7 +87,7 @@ def evaluate(vector: np.ndarray, data: dict, shape: dict):
     picked, costs = [], []
     for r in range(math.floor(low[1] / shape["pitch"]) - 1, math.ceil(high[1] / shape["pitch"]) + 1):
         for c in range(math.floor(low[0] / shape["width"]) - 1, math.ceil(high[0] / shape["width"]) + 1):
-            p = knit_ropes.loop(c, r, shape) + [0, 0, shape["radius"]]
+            p = knit_ropes.loop(c, r, shape) + [0, 0, shape["z0"]]
             if not (low[0] <= p[:, 0].mean() <= high[0] and low[1] <= p[:, 1].min() + shape["loop"] / 2 <= high[1]):
                 continue
             d = {k: np.minimum(tree.query(p)[0], NEAR_MM).mean() for k, tree in trees.items()}
@@ -115,7 +123,8 @@ def search(data: dict):
     for _ in range(2):
         result = minimize(cost, start, method="Nelder-Mead", bounds=limits, options={"maxiter": 400, "xatol": 1e-3, "fatol": 1e-5})
         start = result.x
-    return {**shape, **dict(zip(PARAMETERS, result.x[3:]))}, np.array([*result.x[:3], *flips]), float(result.fun)
+    shape = {**shape, **dict(zip(PARAMETERS, result.x[3:]))}
+    return {**shape, "radius": shape["pitch"] / 2}, np.array([*result.x[:3], *flips]), float(result.fun)
 
 
 def main() -> None:
