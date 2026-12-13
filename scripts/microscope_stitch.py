@@ -37,6 +37,7 @@ LEARNING_RATES = {"centre": 0.3, "angle": 0.01, "size": 0.01, "bend": 0.01, "hei
 PICTURE_RATES = {"colour": 0.03, "offset": 0.2}
 OFFSET_WEIGHT = 0.0002
 FAMILIES = 4
+PHASE_STEP_PX = 8
 
 
 def template(average: np.ndarray, size: tuple[int, int], count: int) -> np.ndarray:
@@ -53,10 +54,10 @@ def template(average: np.ndarray, size: tuple[int, int], count: int) -> np.ndarr
     return np.array([(x - mx, y - my, field[y, x], LOBE_LENGTH_SHARE * cw, LOBE_LENGTH_SHARE * cw * LOBE_ASPECT) for x, y in chosen], np.float32)
 
 
-def instances(shape: tuple[int, int], rows: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-    """Photo position of every copy's origin (cell pixel 0, 0) whose cell touches the picture."""
+def instances(shape: tuple[int, int], rows: np.ndarray, size: tuple[int, int], phase=(0.0, 0.0)) -> np.ndarray:
+    """Photo position of every copy's origin (cell pixel 0, 0) whose cell touches the picture; `phase` moves the lattice by cell pixels."""
     h, w = shape
-    centre = np.array([w / 2, h / 2])
+    centre = np.array([w / 2, h / 2]) + np.array(phase) @ np.stack([rows[0] / size[0], rows[1] / size[1]])
     origins = [centre + rows.T @ np.array([i, j], float) for i in range(-8, 9) for j in range(-8, 9)]
     reach = np.abs(rows).sum(0).max()
     return np.array([o for o in origins if -reach < o[0] < w and -reach < o[1] < h], np.float32)
@@ -132,10 +133,50 @@ def recoloured_palette(palette: np.ndarray, shifts: list[float]) -> np.ndarray:
     return moved
 
 
+def picture_state(yarn: np.ndarray, rows: np.ndarray, size: tuple[int, int], lobes: np.ndarray, phase=(0.0, 0.0)) -> dict:
+    """A picture's copies of the stitch: the lattice, where each copy starts and the colour its lobes start from (the picture there)."""
+    origins = instances(yarn.shape[:2], rows, size, phase)
+    blurred = cv2.GaussianBlur(yarn, (0, 0), 3.0)
+    unit = np.stack([rows[0] / size[0], rows[1] / size[1]])
+    seeds = np.array([[blurred[int(np.clip(q[1], 0, yarn.shape[0] - 1)), int(np.clip(q[0], 0, yarn.shape[1] - 1)), ::-1]
+                       for q in origins + lobe[:2] @ unit] for lobe in lobes], np.float32).transpose(1, 0, 2)
+    return {"rows": rows, "origins": origins, "colours": seeds}
+
+
+def best_phase(yarn: np.ndarray, rows: np.ndarray, size: tuple[int, int], lobes: np.ndarray, fixed: dict, device: str) -> tuple[float, float]:
+    """Where the fixed stitch sits on this picture's lattice: the phase (cell pixels) whose render, with each lobe coloured from the picture, is closest to it."""
+    work = cv2.resize(yarn, None, fx=WORK_SCALE, fy=WORK_SCALE, interpolation=cv2.INTER_AREA)
+    target = torch.tensor(work[..., ::-1].copy(), device=device)
+    grid = torch.stack(torch.meshgrid(torch.arange(work.shape[1], device=device), torch.arange(work.shape[0], device=device), indexing="xy"), -1).float()
+    best = (math.inf, (0.0, 0.0))
+    for sx in range(0, size[0], PHASE_STEP_PX):
+        for sy in range(0, size[1], PHASE_STEP_PX):
+            model = Stitch(lobes, size, [picture_state(yarn, rows, size, lobes, (sx, sy))]).to(device)
+            load_shapes(model, fixed)
+            with torch.no_grad():
+                loss = float((model(0, grid, WORK_SCALE)[0] - target).pow(2).mean())
+            if loss < best[0]:
+                best = (loss, (float(sx), float(sy)))
+    print(f"lattice phase {best[1]} cell px, render error {best[0]:.4f}", flush=True)
+    return best[1]
+
+
+def load_shapes(model: Stitch, fixed: dict) -> None:
+    """The fixed stitch's bends and heights, and the lobes' shapes kept from changing."""
+    with torch.no_grad():
+        model.bend.copy_(torch.tensor(fixed["bend"]))
+        model.height.copy_(torch.tensor(fixed["height"]))
+    for parameter in (model.centre, model.angle, model.size, model.bend, model.height):
+        parameter.requires_grad_(False)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("pictures", type=Path, nargs="+")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--template", type=Path, help="a stitch.json whose lobe shapes and heights are kept fixed: only colours and each picture's lattice phase are fitted")
+    parser.add_argument("--lattice-from", type=Path, help="take every picture's repeat from this picture")
+    parser.add_argument("--steps", type=int, default=STEPS)
     parser.add_argument("--lobes", type=int, default=16, help="lobes per copy of the stitch")
     parser.add_argument("--shifts", type=float, nargs="*", help="degrees of hue per palette colour, in CIELAB hue order")
     args = parser.parse_args()
@@ -143,29 +184,31 @@ def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     shots = [cv2.imread(str(path)).astype(np.float32) / 255 for path in args.pictures]
     yarns = [split_fibres(shot[None])[0][0] for shot in shots]
-    rows = [lattice(shot) for shot in shots]
-    size = (int(round(np.linalg.norm(rows[0][0]))), int(round(np.linalg.norm(rows[0][1]))))
-    averages = []
-    for yarn, r in zip(yarns, rows):
-        windows, valid, _ = copies(yarn, r, size)
-        averages.append((windows * valid[..., None]).sum(0) / np.maximum(valid.sum(0), 1e-6)[..., None])
-        print(f"{args.pictures[len(averages) - 1].name}: repeat {np.linalg.norm(r[0]):.0f} x {np.linalg.norm(r[1]):.0f} px, {len(windows)} whole copies", flush=True)
-    lobes = template(np.mean(averages, axis=0).astype(np.float32), size, args.lobes)
+    fixed = json.loads(args.template.read_text(encoding="utf-8")) if args.template else None
+    rows = [lattice(cv2.imread(str(args.lattice_from)).astype(np.float32) / 255 if args.lattice_from else shot) for shot in shots]
+    size = tuple(fixed["cell_px"]) if fixed else (int(round(np.linalg.norm(rows[0][0]))), int(round(np.linalg.norm(rows[0][1]))))
+    if fixed:
+        lobes = np.array([[*c, a, *z] for c, a, z in zip(fixed["centre_cell_px"], fixed["angle"], fixed["size_px"])], np.float32)
+    else:
+        averages = []
+        for yarn, r in zip(yarns, rows):
+            windows, valid, _ = copies(yarn, r, size)
+            averages.append((windows * valid[..., None]).sum(0) / np.maximum(valid.sum(0), 1e-6)[..., None])
+            print(f"{args.pictures[len(averages) - 1].name}: repeat {np.linalg.norm(r[0]):.0f} x {np.linalg.norm(r[1]):.0f} px, {len(windows)} whole copies", flush=True)
+        lobes = template(np.mean(averages, axis=0).astype(np.float32), size, args.lobes)
     pictures = []
-    for yarn, r in zip(yarns, rows):
-        origins = instances(yarn.shape[:2], r, size)
-        blurred = cv2.GaussianBlur(yarn, (0, 0), 3.0)
-        unit = np.stack([r[0] / size[0], r[1] / size[1]])
-        seeds = np.array([[blurred[int(np.clip(q[1], 0, yarn.shape[0] - 1)), int(np.clip(q[0], 0, yarn.shape[1] - 1)), ::-1]
-                           for q in origins + l[:2] @ unit] for l in lobes], np.float32).transpose(1, 0, 2)
-        pictures.append({"rows": r, "origins": origins, "colours": seeds})
+    for index, (yarn, r) in enumerate(zip(yarns, rows)):
+        phase = best_phase(yarn, r, size, lobes, fixed, device) if fixed else (0.0, 0.0)
+        pictures.append(picture_state(yarn, r, size, lobes, phase))
     print(f"{len(lobes)} lobes per stitch, {sum(len(p['origins']) for p in pictures)} copies in {len(pictures)} picture(s)", flush=True)
     model = Stitch(lobes, size, pictures).to(device)
+    if fixed:
+        load_shapes(model, fixed)
     works = [cv2.resize(yarn, None, fx=WORK_SCALE, fy=WORK_SCALE, interpolation=cv2.INTER_AREA) for yarn in yarns]
     targets = [torch.tensor(w[..., ::-1].copy(), device=device) for w in works]
     grids = [torch.stack(torch.meshgrid(torch.arange(w.shape[1], device=device), torch.arange(w.shape[0], device=device), indexing="xy"), -1).float() for w in works]
-    optimiser = torch.optim.Adam(model.groups())
-    for step in range(1, STEPS + 1):
+    optimiser = torch.optim.Adam([g for g in model.groups() if any(q.requires_grad for q in g['params'])])
+    for step in range(1, args.steps + 1):
         optimiser.zero_grad()
         total = 0.0
         for p in range(len(pictures)):
