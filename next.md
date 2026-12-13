@@ -1,5 +1,10 @@
 # Next
 
+## Ideas to test next (Dec 13)
+
+- Rope model (`src/knit_ropes.py`, `scripts/microscope_ropes.py`): on part 10 the fit finds rows alternating red and blue (red rows also hold the yellow, blue rows the black), stitch 0.553 mm, row pitch 0.415 mm, loop height 0.18 mm; part 6 gives the same loop height (0.187). Next: parts 8 and 9, the colour reading for white and dark areas, the yarn radius (stuck at its lower bound).
+- The user's idea: optimise Edit Mode's own model by trial edits, keeping an edit only if the error against the scan falls (`src/scan_fit.py` has the projection and photo-fit pieces; `scripts/fit_stitch_model.py` the gsplat photo loss).
+
 ## Microscope: parts 6, 8, 9 and the 3D stitch model (Dec 13)
 
 - Goal (the user's): a controllable 3D model of the knit that is recoloured on the model itself (not by image editing) and duplicated at will, so the mosaic seams do not matter and a continuous top-down mosaic is dropped. The fabric is knitted in four yarn colours (red, yellow, blue, black); the 40 parts share one stitch structure and differ in colour pattern, so the model is one stitch template plus a colour index per stitch. Stitch repeat of part 10: 1.12 mm along the row by 0.84 mm across.
