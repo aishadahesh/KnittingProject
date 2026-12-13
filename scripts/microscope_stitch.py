@@ -250,7 +250,8 @@ def main() -> None:
             render, height = model(p, grids[p], WORK_SCALE)
             snapped, _ = model(p, grids[p], WORK_SCALE, torch.logit(torch.tensor(palette[mine].reshape(shape), device=device).clamp(0.02, 0.98)))
             psnr = lambda image: -10 * math.log10(float(((image - targets[p]) ** 2).mean()))
-            summary["pictures"][path.stem] = {"psnr": psnr(render), "psnr_snapped": psnr(snapped)}
+            summary["pictures"][path.stem] = {"psnr": psnr(render), "psnr_snapped": psnr(snapped), "rows": pictures[p]["rows"].tolist(),
+                                              "origins": (pictures[p]["origins"] + model.offset[p].cpu().numpy()).tolist()}
             print(f"{path.stem}: PSNR {psnr(render):.2f} dB, snapped to {FAMILIES} colours {psnr(snapped):.2f} dB", flush=True)
             tag = path.stem
             cv2.imwrite(str(args.out / f"{tag}_target.png"), (works[p] * 255).astype(np.uint8))
