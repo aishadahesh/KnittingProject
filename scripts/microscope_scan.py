@@ -35,6 +35,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+import robot_camera  # noqa: E402
 import ur5_robot  # noqa: E402
 import workcell  # noqa: E402
 from focus_meter import sharpness  # noqa: E402
@@ -95,17 +96,10 @@ def orbit_plan(tilts, count: int) -> list[tuple[float, float, bool]]:
 
 
 def open_camera(name: str) -> cv2.VideoCapture:
-    from pygrabber.dshow_graph import FilterGraph
-
-    for _ in range(CAMERA_REAPPEAR_TRIES):
-        devices = FilterGraph().get_input_devices()
-        if name in devices:
-            break
-        time.sleep(1.0)
-    camera = cv2.VideoCapture(devices.index(name), cv2.CAP_DSHOW)
-    if not camera.isOpened():
-        raise SystemExit(f"{name} did not open")
-    return camera
+    try:
+        return robot_camera.open_dshow_device(name, timeout=float(CAMERA_REAPPEAR_TRIES))
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def main() -> None:
@@ -137,7 +131,8 @@ def main() -> None:
     scale = np.array(config["pixels_per_mm"])
     pivot = float(config["flange_to_focus_m"])
     window = cv2.createHanningWindow((640, 480), cv2.CV_32F)
-    camera = open_camera(config["camera_name"])
+    camera = None
+    camera_stuck = False
     arm = ur5_robot.RTDETransport()
     arm.connect(args.ip)
     def rtde(call, *args):
@@ -154,8 +149,12 @@ def main() -> None:
     R0 = cv2.Rodrigues(np.array(start[3:]))[0]
     if start[2] < MIN_START_Z or -R0[2, 2] < math.cos(math.radians(3)):
         arm.disconnect()
-        camera.release()
         raise SystemExit("start high with the tool pointing down (Home)")
+    try:
+        camera = open_camera(config["camera_name"])
+    except BaseException:
+        arm.disconnect()
+        raise
     args.out = args.resume or args.out or ROBOT_SCANS_DIR / f"microscope_{datetime.now():%Y%m%d_%H%M%S}"
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"frames in {args.out}", flush=True)
@@ -195,11 +194,23 @@ def main() -> None:
     def clear_position(tcp, R, floor):
         return next((a for a in np.arange(0.001, -0.03, -ORBIT_AXIS_STEP) if lowest(tcp + a * R[:, 2], R) >= floor), None)
 
+    def reopen_camera() -> None:
+        nonlocal camera, camera_stuck
+        if camera is not None and not camera_stuck:
+            camera.release()
+        camera = None
+        camera_stuck = False
+        camera = robot_camera.open_dshow_device(config["camera_name"], timeout=float(CAMERA_REAPPEAR_TRIES))
+
     def read_frame() -> np.ndarray:
+        nonlocal camera_stuck
         result = []
         reader = threading.Thread(target=lambda: result.append(camera.read()), daemon=True)
         reader.start()
         reader.join(CAMERA_TIMEOUT_S)
+        if reader.is_alive():
+            camera_stuck = True
+            raise RuntimeError("camera stopped delivering frames")
         if not result or not result[0][0]:
             raise RuntimeError("camera stopped delivering frames")
         return result[0][1]
@@ -209,13 +220,20 @@ def main() -> None:
         return (shot.max(axis=2) < 3).mean() < TORN_BLACK_SHARE and np.abs(np.diff(shot.astype(np.float32).mean(axis=0), axis=0)).mean() < TORN_STRIPE_LEVEL
 
     def frame() -> np.ndarray:
-        for _ in range(FLUSH_FRAMES):
-            read_frame()
-        for _ in range(TORN_RETRIES):
-            shot = read_frame()
-            if intact(shot):
-                return shot
-        raise RuntimeError("the camera delivers black or torn frames: reseat its USB cable")
+        for attempt in range(2):
+            try:
+                for _ in range(FLUSH_FRAMES):
+                    read_frame()
+                for _ in range(TORN_RETRIES):
+                    shot = read_frame()
+                    if intact(shot):
+                        return shot
+                raise RuntimeError("the camera delivers black or torn frames: reseat its USB cable")
+            except RuntimeError:
+                if attempt > 0:
+                    raise
+                print("  camera hiccup - reopening...", flush=True)
+                reopen_camera()
 
     records = json.loads((args.resume / "poses.json").read_text(encoding="utf-8")) if args.resume else []
 
@@ -481,7 +499,8 @@ def main() -> None:
         except Exception as exc:
             print(f"RETURN FAILED: {exc}", flush=True)
         arm.disconnect()
-        camera.release()
+        if camera is not None and not camera_stuck:
+            camera.release()
 
 
 if __name__ == "__main__":

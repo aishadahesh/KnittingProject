@@ -1,6 +1,6 @@
 """A live sharpness reading for a fixed-focus microscope, to find the distance where the fabric is in focus.
 
-    uv run python scripts\\focus_meter.py --camera 1
+    uv run --extra camera python scripts\\focus_meter.py
 
 Sharpness is the variance of the Laplacian of the grey frame, over the centre half. It only compares readings
 under the same light and the same camera settings, so keep both fixed while searching.
@@ -12,10 +12,18 @@ from __future__ import annotations
 
 import argparse
 import collections
+import json
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+import robot_camera  # noqa: E402
+from paths import MICROSCOPE_JSON  # noqa: E402
 
 HISTORY = 200
 GRAPH_HEIGHT = 80
@@ -41,13 +49,21 @@ def draw(frame: np.ndarray, readings, peak: float) -> np.ndarray:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--camera", type=int, default=1, help="DirectShow index of the microscope")
+    parser.add_argument("--camera", type=int, default=None, help="DirectShow index of the microscope")
+    parser.add_argument("--name", default=None, help="DirectShow camera name (default: camera_name from config/microscope.json)")
     parser.add_argument("--out", type=Path, default=Path("focus_frames"), help="folder for saved frames")
     args = parser.parse_args()
 
-    capture = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
-    if not capture.isOpened():
-        raise SystemExit(f"camera {args.camera} did not open")
+    name = args.name or json.loads(MICROSCOPE_JSON.read_text(encoding="utf-8"))["camera_name"]
+    if args.camera is None:
+        try:
+            capture = robot_camera.open_dshow_device(name)
+        except RuntimeError as exc:
+            raise SystemExit(str(exc)) from exc
+    else:
+        capture = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
+        if not capture.isOpened():
+            raise SystemExit(f"camera {args.camera} did not open")
     readings = collections.deque(maxlen=HISTORY)
     peak = 0.0
     saved = 0
@@ -55,7 +71,16 @@ def main() -> None:
         while True:
             ok, frame = capture.read()
             if not ok:
-                raise SystemExit("camera stopped delivering frames")
+                if args.camera is not None:
+                    raise SystemExit("camera stopped delivering frames")
+                capture.release()
+                try:
+                    capture = robot_camera.open_dshow_device(name)
+                except RuntimeError as exc:
+                    raise SystemExit(f"camera stopped delivering frames ({exc})") from exc
+                ok, frame = capture.read()
+                if not ok:
+                    raise SystemExit("camera stopped delivering frames")
             readings.append(sharpness(frame))
             peak = max(peak, readings[-1])
             cv2.imshow("focus meter", draw(frame, readings, peak))

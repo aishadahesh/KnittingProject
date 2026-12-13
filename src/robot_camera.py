@@ -35,6 +35,8 @@ import workcell
 
 DEFAULT_CAPTURE_SIZE = (1280, 720)
 DEFAULT_PREVIEW_WIDTH = 480
+DEVICE_REAPPEAR_TIMEOUT = 10.0
+DEVICE_POLL_INTERVAL = 0.25
 # How long capture() will wait for a frame newer than the one it was handed: long enough to ride out a reopen.
 FRESH_FRAME_TIMEOUT = 6.0
 # A real camera that has handed over no new picture for this long is closed and opened again.
@@ -114,8 +116,9 @@ class OpenCVCameraBackend(CameraBackend):
     name = "opencv"
     is_real = True
 
-    def __init__(self, device_index: int = 0, size=DEFAULT_CAPTURE_SIZE):
+    def __init__(self, device_index: int = 0, size=DEFAULT_CAPTURE_SIZE, device_name: str = ""):
         self.device_index = int(device_index)
+        self.device_name = str(device_name)
         self.requested_size = (int(size[0]), int(size[1]))
         self.actual_size = (0, 0)
         self.driver = ""
@@ -126,19 +129,33 @@ class OpenCVCameraBackend(CameraBackend):
     def open(self) -> None:
         import cv2  # Imported here so the module loads without OpenCV present.
 
-        # Each backend in turn, so a camera the fast one cannot drive still
-        # opens through the default.
         capture = None
-        for backend in _open_backend_flags():
-            candidate = cv2.VideoCapture(self.device_index, backend)
-            if candidate.isOpened():
-                capture = candidate
-                break
-            candidate.release()
+        if self.device_name:
+            deadline = time.monotonic() + DEVICE_REAPPEAR_TIMEOUT
+            while time.monotonic() < deadline:
+                remaining = max(0.1, deadline - time.monotonic())
+                self.device_index = wait_for_device(self.device_name, timeout=remaining)
+                for backend in _open_backend_flags():
+                    candidate = cv2.VideoCapture(self.device_index, backend)
+                    if candidate.isOpened():
+                        capture = candidate
+                        break
+                    candidate.release()
+                if capture is not None:
+                    break
+                time.sleep(DEVICE_POLL_INTERVAL)
+        else:
+            for backend in _open_backend_flags():
+                candidate = cv2.VideoCapture(self.device_index, backend)
+                if candidate.isOpened():
+                    capture = candidate
+                    break
+                candidate.release()
         if capture is None:
-            raise RuntimeError(f"Camera device {self.device_index} could not be opened")
-        # Compressed frames: uncompressed 1080p and up crawls over USB 2 at a few frames a second.
-        capture.set(cv2.CAP_PROP_FOURCC, float(cv2.VideoWriter_fourcc(*"MJPG")))
+            target = self.device_name or f"device {self.device_index}"
+            raise RuntimeError(f"Camera {target} could not be opened")
+        if self.requested_size[0] > 640 or self.requested_size[1] > 480:
+            capture.set(cv2.CAP_PROP_FOURCC, float(cv2.VideoWriter_fourcc(*"MJPG")))
         capture.set(cv2.CAP_PROP_FRAME_WIDTH, float(self.requested_size[0]))
         capture.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.requested_size[1]))
         # A large driver-side buffer means a read returns a frame from seconds
@@ -593,57 +610,90 @@ def _windows_device_names() -> list[str]:
         return []
 
 
+def wait_for_device(name: str, timeout: float = DEVICE_REAPPEAR_TIMEOUT) -> int:
+    """Wait for a named DirectShow camera to appear and return its enumeration index."""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        names = _windows_device_names()
+        if name in names:
+            return names.index(name)
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Camera {name!r} not found")
+        time.sleep(DEVICE_POLL_INTERVAL)
+
+
+def open_dshow_device(name: str, timeout: float = DEVICE_REAPPEAR_TIMEOUT):
+    """Open a named DirectShow camera, waiting across post-close USB re-enumeration."""
+    import cv2
+
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while time.monotonic() < deadline:
+        remaining = max(0.1, deadline - time.monotonic())
+        index = wait_for_device(name, timeout=remaining)
+        capture = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+        if capture.isOpened():
+            ok, frame = capture.read()
+            if ok and frame is not None:
+                return capture
+        capture.release()
+        time.sleep(DEVICE_POLL_INTERVAL)
+    raise RuntimeError(f"{name} did not open")
+
+
 def list_devices(max_devices: int = 10) -> list[dict[str, Any]]:
     """Probe for attached cameras.
 
-    Opening a device is the only reliable way to know it exists, so each index
-    is opened and immediately released. Always returns the synthetic entry last
-    so there is a selectable option even with nothing plugged in.
+    Uses DirectShow device enumeration on Windows without opening streams so USB
+    cameras that disconnect on stream close are not reset during discovery.
+    Always returns the simulated and synthetic entries last.
     """
     devices: list[dict[str, Any]] = []
     if opencv_available():
         import cv2
 
         names = _windows_device_names()
-        # A device the first (fastest) backend can't enumerate may still open
-        # on another; falling back here is what catches those before giving
-        # up on the index entirely.
-        backend_flags = _probe_backend_flags()
-        misses = 0
-        with _SuppressOpenCVLogging():
-            for index in range(max(0, int(max_devices))):
-                found = False
-                for backend in backend_flags:
-                    capture = None
-                    try:
-                        capture = cv2.VideoCapture(index, backend)
-                        if capture.isOpened():
-                            width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-                            height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                            name = names[index] if index < len(names) else f"Camera {index}"
-                            devices.append({
-                                "backend": "opencv",
-                                "index": index,
-                                "label": f"{name} ({width}x{height})",
-                                "is_real": True,
-                            })
-                            found = True
-                    except Exception as exc:
-                        logging.warning("robot_camera.list_devices: %s", exc)
-                    finally:
-                        if capture is not None:
-                            try:
-                                capture.release()
-                            except Exception as exc:
-                                logging.warning("robot_camera.list_devices: %s", exc)
-                    if found:
+        if names:
+            for index, name in enumerate(names[:max(0, int(max_devices))]):
+                devices.append({
+                    "backend": "opencv",
+                    "index": index,
+                    "name": name,
+                    "label": name,
+                    "is_real": True,
+                })
+        else:
+            backend_flags = _probe_backend_flags()
+            misses = 0
+            with _SuppressOpenCVLogging():
+                for index in range(max(0, int(max_devices))):
+                    found = False
+                    for backend in backend_flags:
+                        capture = None
+                        try:
+                            capture = cv2.VideoCapture(index, backend)
+                            if capture.isOpened():
+                                width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+                                height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                                devices.append({
+                                    "backend": "opencv",
+                                    "index": index,
+                                    "label": f"Camera {index} ({width}x{height})",
+                                    "is_real": True,
+                                })
+                                found = True
+                        except Exception as exc:
+                            logging.warning("robot_camera.list_devices: %s", exc)
+                        finally:
+                            if capture is not None:
+                                try:
+                                    capture.release()
+                                except Exception as exc:
+                                    logging.warning("robot_camera.list_devices: %s", exc)
+                        if found:
+                            break
+                    misses = 0 if found else misses + 1
+                    if misses >= 4:
                         break
-                misses = 0 if found else misses + 1
-                # Indices are handed out in order, so a run of consecutive gaps
-                # means the end of the list. Probing on to the limit only costs
-                # the user a wait for devices that are not there.
-                if misses >= 4:
-                    break
     devices.append({
         "backend": "sim",
         "index": -1,
@@ -670,7 +720,11 @@ def make_backend(
     spec = spec or {}
     backend_name = str(spec.get("backend", ""))
     if backend_name == "opencv":
-        return OpenCVCameraBackend(int(spec.get("index", 0)), size=size)
+        return OpenCVCameraBackend(
+            int(spec.get("index", 0)),
+            size=size,
+            device_name=str(spec.get("name", "")),
+        )
     if backend_name == "sim":
         return SimCameraBackend(
             size=size,

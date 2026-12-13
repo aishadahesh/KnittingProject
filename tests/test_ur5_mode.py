@@ -254,6 +254,67 @@ def test_a_frozen_real_camera_is_reopened_and_its_repeats_never_captured(monkeyp
         cam.stop()
 
 
+def test_list_devices_uses_windows_names_without_probing_capture(monkeypatch):
+    import cv2
+
+    monkeypatch.setattr(robot_camera, "opencv_available", lambda: True)
+    monkeypatch.setattr(robot_camera, "_windows_device_names", lambda: ["USB2.0 UVC PC Camera", "WebCam"])
+
+    def refuse_capture(*args, **kwargs):
+        raise AssertionError("list_devices should not open VideoCapture when Windows device names are available")
+
+    monkeypatch.setattr(cv2, "VideoCapture", refuse_capture)
+    devices = robot_camera.list_devices()
+    opencv_devices = [d for d in devices if d["backend"] == "opencv"]
+    assert opencv_devices == [
+        {"backend": "opencv", "index": 0, "name": "USB2.0 UVC PC Camera", "label": "USB2.0 UVC PC Camera", "is_real": True},
+        {"backend": "opencv", "index": 1, "name": "WebCam", "label": "WebCam", "is_real": True},
+    ]
+    assert [d["backend"] for d in devices[-2:]] == ["sim", "synthetic"]
+
+
+def test_opencv_backend_waits_for_named_device_after_reconnect(monkeypatch):
+    import cv2
+
+    monkeypatch.setattr(robot_camera, "DEVICE_POLL_INTERVAL", 0.001)
+    snapshots = iter([["WebCam"], ["WebCam"], ["WebCam", "USB2.0 UVC PC Camera"]])
+    monkeypatch.setattr(robot_camera, "_windows_device_names", lambda: next(snapshots, ["WebCam", "USB2.0 UVC PC Camera"]))
+
+    opened = []
+    set_props = []
+
+    class StubCapture:
+        def __init__(self, index, backend=0):
+            opened.append((index, backend))
+
+        def isOpened(self):
+            return True
+
+        def set(self, prop, value):
+            set_props.append((prop, value))
+            return True
+
+        def get(self, prop):
+            if prop == cv2.CAP_PROP_FRAME_WIDTH:
+                return 640.0
+            if prop == cv2.CAP_PROP_FRAME_HEIGHT:
+                return 480.0
+            return 0.0
+
+        def getBackendName(self):
+            return "DSHOW"
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", StubCapture)
+    backend = robot_camera.OpenCVCameraBackend(0, size=(640, 480), device_name="USB2.0 UVC PC Camera")
+    backend.open()
+    assert backend.device_index == 1
+    assert opened[0][0] == 1
+    assert cv2.CAP_PROP_FOURCC not in [prop for prop, _ in set_props]
+
+
 # ============================================================================
 # Scan runner
 # ============================================================================
