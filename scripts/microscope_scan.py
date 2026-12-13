@@ -49,6 +49,7 @@ SWEEP_SPAN = 0.045
 SWEEP_STEP = 0.00025
 CAMERA_TIMEOUT_S = 5.0
 MOVE_SLACK_S, MOVE_SLACK_FACTOR = 5.0, 2.0
+RTDE_TIMEOUT_S = 5.0
 CAMERA_REAPPEAR_TRIES = 20
 LATERAL_RANGE, LATERAL_STEP, LATERAL_RAMP_DEG = 0.006, 0.0005, 8
 MIN_START_Z = 0.45
@@ -63,9 +64,9 @@ ORBIT_TILTS_DEG = (8, 16, 24)
 ORBIT_AZIMUTS = 36
 MAX_JOINT_JUMP_DEG = 60.0
 ORBIT_AXIS_TRIES, ORBIT_AXIS_STEP = 9, 0.0005
-MOSAIC_HEIGHT_OFFSETS = (0.001, 0.0, -0.001)
+MOSAIC_STACK_SPAN, MOSAIC_STACK_STEP = 0.0012, 0.00015
 TILE_OVERLAP = 0.3
-MOSAIC_TILES = 5
+MOSAIC_TILES = 4
 
 
 class NoFocus(RuntimeError):
@@ -122,7 +123,7 @@ def main() -> None:
     parser.add_argument("--views", type=Path, help="reachable.json from --reach: orbit only its reachable views")
     parser.add_argument("--roll", action="store_true", help="roll the camera with the azimuth (turns the wrist up to --wrist-limit)")
     parser.add_argument("--wrist-limit", type=float, default=30.0, help="largest wrist turn from the straight-down pose in degrees (the microscope cable and mount)")
-    parser.add_argument("--mosaic", type=int, help="fabric part to tile into a mosaic")
+    parser.add_argument("--mosaic", type=int, help="fabric part to tile into a top-down mosaic, a focus stack of 0.15 mm steps at every tile")
     parser.add_argument("--at", type=float, nargs=2, metavar=("X", "Y"), help="lens target in the base frame, instead of each part's centre")
     parser.add_argument("--raise", dest="raised", type=float, default=0.0, metavar="M", help="metres the target stands above the modelled cloth (a board on it)")
     parser.add_argument("--ip", default="192.168.0.101")
@@ -137,7 +138,17 @@ def main() -> None:
     camera = open_camera(config["camera_name"])
     arm = ur5_robot.RTDETransport()
     arm.connect(args.ip)
-    start = [float(v) for v in arm.receive.getActualTCPPose()]
+    def rtde(call, *args):
+        result = []
+        threading.Thread(target=lambda: result.append(call(*args)), daemon=True).start()
+        deadline = time.time() + RTDE_TIMEOUT_S
+        while not result and time.time() < deadline:
+            time.sleep(0.01)
+        if not result:
+            raise RuntimeError(f"the robot did not answer {getattr(call, '__name__', 'a call')} in {RTDE_TIMEOUT_S:.0f} s")
+        return result[0]
+
+    start = [float(v) for v in rtde(arm.receive.getActualTCPPose)]
     R0 = cv2.Rodrigues(np.array(start[3:]))[0]
     if start[2] < MIN_START_Z or -R0[2, 2] < math.cos(math.radians(3)):
         arm.disconnect()
@@ -153,18 +164,18 @@ def main() -> None:
     def go(tcp, R=R0, speed=SPEED, floor=TRAVEL_FLOOR_Z) -> None:
         if lowest(tcp, R) < floor - 1e-9:
             raise RuntimeError(f"microscope would reach z {lowest(tcp, R):.4f}, under the floor {floor:.4f}")
-        state = arm.read_state()
+        state = rtde(arm.read_state)
         if state.protective_stopped or state.emergency_stopped or state.safety_mode != 1:
             raise RuntimeError(f"robot stopped, safety mode {state.safety_mode}")
         pose = [*map(float, tcp), *cv2.Rodrigues(R)[0].ravel().tolist()]
         if not arm.pose_within_limits(pose):
             raise RuntimeError(f"pose outside limits: {np.round(pose, 3)}")
-        timeout = MOVE_SLACK_S + MOVE_SLACK_FACTOR * float(np.linalg.norm(np.array(pose[:3]) - arm.receive.getActualTCPPose()[:3])) / speed
+        timeout = MOVE_SLACK_S + MOVE_SLACK_FACTOR * float(np.linalg.norm(np.array(pose[:3]) - rtde(arm.receive.getActualTCPPose)[:3])) / speed
         mover = threading.Thread(target=arm.control.moveL, args=(pose, speed, ACCELERATION, False), daemon=True)
         mover.start()
         mover.join(timeout)
         if mover.is_alive():
-            arm.control.stopL(2.0)
+            rtde(arm.control.stopL, 2.0)
             raise RuntimeError(f"move did not finish in {timeout:.0f} s, target {np.round(pose[:3], 4)}")
         time.sleep(SETTLE_S)
 
@@ -199,9 +210,9 @@ def main() -> None:
     records = json.loads((args.resume / "poses.json").read_text(encoding="utf-8")) if args.resume else []
 
     def snap() -> dict:
-        return {"tcp_pose": [float(v) for v in arm.receive.getActualTCPPose()],
-                "joints_rad": [float(v) for v in arm.receive.getActualQ()],
-                "tcp_force": [float(v) for v in arm.receive.getActualTCPForce()]}
+        return {"tcp_pose": [float(v) for v in rtde(arm.receive.getActualTCPPose)],
+                "joints_rad": [float(v) for v in rtde(arm.receive.getActualQ)],
+                "tcp_force": [float(v) for v in rtde(arm.receive.getActualTCPForce)]}
 
     def save(path: Path, shot, pose: dict, **meta) -> None:
         cv2.imwrite(str(path), shot)
@@ -216,10 +227,10 @@ def main() -> None:
         surface = workcell.surface_z(cloth_top, *lens_xy) + SURFACE_MARGIN
         heights = np.arange(surface + SWEEP_SPAN + lens_below, surface + lens_below + 1e-4, -SWEEP_STEP)
         readings = []
-        unloaded = np.array(arm.receive.getActualTCPForce()[:3])
+        unloaded = np.array(rtde(arm.receive.getActualTCPForce)[:3])
         for z in heights:
             go(tool_over(lens_xy, z), floor=surface)
-            if np.linalg.norm(np.array(arm.receive.getActualTCPForce()[:3]) - unloaded) > FORCE_LIMIT_N:
+            if np.linalg.norm(np.array(rtde(arm.receive.getActualTCPForce)[:3]) - unloaded) > FORCE_LIMIT_N:
                 raise RuntimeError(f"contact at flange z {z:.3f}: the surface is higher than the model, pass --raise")
             shot = frame()
             readings.append(sharpness(shot))
@@ -260,7 +271,7 @@ def main() -> None:
     def reach(lens_xy, z0, plan) -> list[dict]:
         focus_point = np.array([*lens_xy, z0 - pivot])
         floor = focus_point[2] + ORBIT_RIM_CLEARANCE
-        q = np.array(arm.receive.getActualQ())
+        q = np.array(rtde(arm.receive.getActualQ))
         baseline, rows = None, []
         for tilt, azimuth, captured in plan:
             tcp, R = tilted(focus_point, tilt, azimuth)
@@ -343,7 +354,7 @@ def main() -> None:
             tries = []
             for along in nearest - ORBIT_AXIS_STEP * np.arange(ORBIT_AXIS_TRIES - 1, -1, -1):
                 go(tcp + along * R[:, 2], R, floor=floor)
-                push = np.array(arm.receive.getActualTCPForce()[:3])
+                push = np.array(rtde(arm.receive.getActualTCPForce)[:3])
                 if not tries:
                     unloaded = push
                 elif np.linalg.norm(push - unloaded) > FORCE_LIMIT_N:
@@ -367,10 +378,10 @@ def main() -> None:
                 raise RuntimeError(f"no clear position at tilt {step:.0f}")
             base = tcp + nearest * R[:, 2]
             go(base, R, floor=floor)
-        unloaded = np.array(arm.receive.getActualTCPForce()[:3])
+        unloaded = np.array(rtde(arm.receive.getActualTCPForce)[:3])
         for dx in np.arange(-LATERAL_RANGE, LATERAL_RANGE + 1e-9, LATERAL_STEP):
             go(base + np.array([dx, 0.0, 0.0]), R, floor=floor)
-            if np.linalg.norm(np.array(arm.receive.getActualTCPForce()[:3]) - unloaded) > FORCE_LIMIT_N:
+            if np.linalg.norm(np.array(rtde(arm.receive.getActualTCPForce)[:3]) - unloaded) > FORCE_LIMIT_N:
                 raise RuntimeError(f"contact at dx {dx * 1e3:+.1f} mm")
             shot = frame()
             level = sharpness(shot)
@@ -382,27 +393,39 @@ def main() -> None:
         centre = np.array(workcell.part_centre(part)[:2])
         z0 = focus(centre)
         size = np.array([camera.get(cv2.CAP_PROP_FRAME_WIDTH), camera.get(cv2.CAP_PROP_FRAME_HEIGHT)])
-        step = size / np.abs(np.diag(scale)) * (1 - TILE_OVERLAP) / 1000
+        step = np.linalg.solve(scale, -np.diag(size * (1 - TILE_OVERLAP))) / 1000
+        stack = np.arange(MOSAIC_STACK_SPAN, -MOSAIC_STACK_SPAN - 1e-9, -MOSAIC_STACK_STEP)
         folder = args.out / f"mosaic_part{part:02d}"
         folder.mkdir(exist_ok=True)
-        tiles = []
+        bias, middle = 0.0, (MOSAIC_TILES - 1) / 2
+        stacks = {}
+        for r in records:
+            if "along_um" in r:
+                stacks.setdefault((r["row"], r["col"]), []).append(r)
+        stacks = {tile: shots for tile, shots in stacks.items() if len(shots) == len(stack)}
+        records[:] = [r for r in records if "along_um" not in r or (r["row"], r["col"]) in stacks]
         for row in range(MOSAIC_TILES):
             for col in (range(MOSAIC_TILES) if row % 2 == 0 else reversed(range(MOSAIC_TILES))):
-                lens_xy = centre + step * np.array([col - MOSAIC_TILES // 2, row - MOSAIC_TILES // 2])
-                z = z0 + workcell.surface_z(cloth_top, *lens_xy) - workcell.surface_z(cloth_top, *centre)
-                shots = []
-                for along in MOSAIC_HEIGHT_OFFSETS:
-                    go(tool_over(lens_xy, z + along), floor=workcell.surface_z(cloth_top, *lens_xy) + SURFACE_MARGIN)
+                if (row, col) in stacks:
+                    bias += max(stacks[row, col], key=lambda r: r["sharpness"])["along_um"] * 1e-6
+                    continue
+                lens_xy = centre + step @ np.array([col - middle, row - middle])
+                surface = workcell.surface_z(cloth_top, *lens_xy)
+                expected = z0 + surface - workcell.surface_z(cloth_top, *centre) + bias
+                unloaded = np.array(rtde(arm.receive.getActualTCPForce)[:3])
+                levels = []
+                for along in stack:
+                    go(tool_over(lens_xy, expected + along), floor=surface + SURFACE_MARGIN)
+                    if np.linalg.norm(np.array(rtde(arm.receive.getActualTCPForce)[:3]) - unloaded) > FORCE_LIMIT_N:
+                        raise RuntimeError(f"contact at tile row {row} col {col}, flange z {expected + along:.4f}")
                     shot = frame()
-                    shots.append((sharpness(shot), shot, snap()))
-                level, shot, pose = max(shots, key=lambda s: s[0])
-                save(folder / f"tile_r{row}_c{col}_s{level:.0f}.png", shot, pose, part=part, row=row, col=col, sharpness=level)
-                tiles.append(shot)
-                print(f"  tile row {row} col {col}  sharpness {level:7.1f}", flush=True)
-        status, pano = cv2.Stitcher_create(cv2.Stitcher_SCANS).stitch(tiles)
-        print(f"  stitch status {status}", flush=True)
-        if status == cv2.Stitcher_OK:
-            cv2.imwrite(str(folder / "mosaic.png"), pano)
+                    levels.append(sharpness(shot))
+                    save(folder / f"tile_r{row}_c{col}_a{along * 1e6:+05.0f}um_s{levels[-1]:.0f}.png", shot, snap(),
+                         part=part, row=row, col=col, along_um=float(along) * 1e6, sharpness=levels[-1])
+                best = int(np.argmax(levels))
+                bias += float(stack[best])
+                print(f"  tile row {row} col {col}  best {stack[best] * 1e6:+.0f} um, sharpness {levels[best]:7.1f}"
+                      + ("  (at the stack's edge)" if best in (0, len(stack) - 1) else ""), flush=True)
 
     try:
         for part in args.parts:
@@ -442,7 +465,7 @@ def main() -> None:
             mosaic(args.mosaic)
     finally:
         try:
-            now = arm.receive.getActualTCPPose()
+            now = rtde(arm.receive.getActualTCPPose)
             go(np.array(now[:3]) + [0.0, 0.0, max(0.0, start[2] - now[2])], cv2.Rodrigues(np.array(now[3:]))[0], speed=TRAVEL_SPEED, floor=-1.0)
             go(np.array(start[:3]), speed=TRAVEL_SPEED, floor=-1.0)
         except Exception as exc:
