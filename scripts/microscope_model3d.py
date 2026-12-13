@@ -1,14 +1,14 @@
-"""A tileable 3D model of the knit: the shared stitch's lobes as rounded yarn segments, a palette colour on each.
+"""A tileable 3D model of the knit: the project's own knitted-yarn geometry, with the scanned stitch's size and colours.
 
-    uv run python scripts\\microscope_model3d.py STITCH_JSON --out FOLDER [--tiles 8 6] [--relief-um 120]
+    uv run python scripts\\microscope_model3d.py STITCH_JSON --out FOLDER [--tiles 16 14] [--yarn-radius 0.16]
 
-STITCH_JSON is scripts/microscope_stitch.py's output (the lobes' shapes and layer order, and per picture the colour index of
-every lobe in every copy of the stitch: that part's pattern). Each lobe becomes a bent half-ellipsoid, as wide as the lobe,
-as high as it is wide (a round yarn), standing on a base height from the lobe's layer order (--relief-um is the base
-heights' total range). The stitch is repeated on the lattice `--tiles` times along and across the rows, each repeat
-coloured from a pattern (a part's own repeats, taken round to fill the tiling). Writes model3d.html: a viewer with the
-palette's four colours, the relief and the pattern as controls, so recolouring and relief are changes of the model, not of a
-picture; and model3d.ply, the mesh with the first pattern's colours.
+Every row is one yarn: a periodic spline of loops (src/knitting_core.py, the app's own generator), a tube of the yarn's
+radius, so the stitches are real interlocking loops and not painted shapes. The dimensions are the scanned fabric's, in mm:
+a stitch is half the lattice repeat along the rows and a row half the repeat across them (scripts/microscope_stitch.py).
+The colour is one of the palette's four, chosen per stitch and carried along the yarn: each part's pattern is read from
+the stitch fit (the colour index of every lobe of every repeat, voted into the stitch the lobe lies in), and repeated round
+to fill the tiling. Writes model3d.html, a viewer with the palette's colours, the pattern and the relief as controls (a
+recolouring is a change of the model, not of a picture), and model3d.ply, the mesh with the first pattern's colours.
 """
 
 from __future__ import annotations
@@ -16,85 +16,72 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import math
+import sys
 from pathlib import Path
 
 import numpy as np
 
-RINGS, SEGMENTS = 5, 16
-THICKNESS_SHARE = 1.0
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+import knitting_core  # noqa: E402
 
-
-def dome(lobe: dict):
-    """A lobe's mesh in cell pixels: vertices (n x 3, x, y, height share 0-1 of the lobe's thickness) and triangles."""
-    cx, cy = lobe["centre"]
-    length, width = lobe["size"]
-    cos, sin = math.cos(lobe["angle"]), math.sin(lobe["angle"])
-    vertices = [(cx, cy, 1.0)]
-    for ring in range(1, RINGS):
-        r = ring / (RINGS - 1)
-        for k in range(SEGMENTS):
-            phi = 2 * math.pi * k / SEGMENTS
-            along, across = r * length * math.cos(phi), r * width * math.sin(phi) + lobe["bend"] * (r * length * math.cos(phi)) ** 2 / length
-            vertices.append((cx + cos * along - sin * across, cy + sin * along + cos * across, math.sqrt(max(0.0, 1 - r * r))))
-    triangles = [(0, 1 + k, 1 + (k + 1) % SEGMENTS) for k in range(SEGMENTS)]
-    for ring in range(1, RINGS - 1):
-        for k in range(SEGMENTS):
-            a, b = 1 + (ring - 1) * SEGMENTS + k, 1 + (ring - 1) * SEGMENTS + (k + 1) % SEGMENTS
-            c, d = a + SEGMENTS, b + SEGMENTS
-            triangles += [(a, c, b), (b, c, d)]
-    return np.array(vertices, np.float32), np.array(triangles, np.int32)
+SEGMENTS, LOOP_RES = 10, 16
+PARAMETER_INDEX = {"stitch_bulge": 0, "stitch_z": 1, "dy": 2, "stitch_width": 3, "radius": 4, "ellipse_ratio": 5, "loop_height": 6}
+STITCHES_PER_REPEAT = 2
 
 
 def patterns(stitch: dict) -> dict[str, np.ndarray]:
-    """Each picture's colour indices on a lattice grid: name -> array (rows x columns x lobes), -1 where that repeat was not seen."""
+    """Each picture's stitch colour indices: name -> array (stitch rows x stitch columns), -1 where that stitch was not seen.
+
+    Each lobe's colour index votes, by the lobe's area, for the stitch its centre lies in (a repeat is STITCHES_PER_REPEAT
+    stitches wide and as many rows high); the vote winner is the stitch's colour. Rows are listed from the bottom up."""
     out = {}
-    lobes = len(stitch["centre_cell_px"])
+    cw, ch = stitch["cell_px"]
+    centre = np.array(stitch["centre_cell_px"])
+    area = np.prod(np.array(stitch["size_px"]), axis=1)
+    inside = np.floor(centre / [cw / STITCHES_PER_REPEAT, ch / STITCHES_PER_REPEAT]).astype(int).clip(0, STITCHES_PER_REPEAT - 1)
     for name, picture in stitch["pictures"].items():
         if "colour_index" not in picture:
             continue
         rows, origins = np.array(picture["rows"]), np.array(picture["origins"])
-        steps = np.linalg.solve(rows.T, (origins - origins[0]).T).T
-        cells = np.round(steps).astype(int)
+        cells = np.round(np.linalg.solve(rows.T, (origins - origins[0]).T).T).astype(int)
         cells -= cells.min(0)
-        grid = -np.ones((cells[:, 1].max() + 1, cells[:, 0].max() + 1, lobes), int)
+        grid = -np.ones(((cells[:, 1].max() + 1) * STITCHES_PER_REPEAT, (cells[:, 0].max() + 1) * STITCHES_PER_REPEAT), int)
         for (i, j), index in zip(cells, picture["colour_index"]):
-            grid[j, i] = index
-        out[name] = grid
+            index = np.array(index)
+            for c in range(STITCHES_PER_REPEAT):
+                for r in range(STITCHES_PER_REPEAT):
+                    mine = (inside[:, 0] == c) & (inside[:, 1] == r)
+                    if mine.any():
+                        grid[j * STITCHES_PER_REPEAT + r, i * STITCHES_PER_REPEAT + c] = int(np.bincount(index[mine], weights=area[mine], minlength=len(stitch["palette_rgb"])).argmax())
+        out[name] = grid[::-1]
     return out
 
 
 def tiled(grid: np.ndarray, columns: int, rows: int) -> np.ndarray:
-    """The pattern repeated round to fill `rows` x `columns` repeats; a repeat never seen takes the nearest one that was."""
+    """The pattern repeated round to fill `rows` x `columns` stitches; a stitch never seen takes the nearest one that was."""
     filled = grid.copy()
-    seen = np.argwhere(grid[..., 0] >= 0)
-    for j, i in np.argwhere(grid[..., 0] < 0):
-        j2, i2 = seen[np.argmin(np.abs(seen - [j, i]).sum(1))]
-        filled[j, i] = grid[j2, i2]
+    seen = np.argwhere(grid >= 0)
+    for j, i in np.argwhere(grid < 0):
+        filled[j, i] = grid[tuple(seen[np.argmin(np.abs(seen - [j, i]).sum(1))])]
     return np.array([[filled[j % filled.shape[0], i % filled.shape[1]] for i in range(columns)] for j in range(rows)])
 
 
-def build(stitch: dict, columns: int, rows_count: int, relief_um: float, px_per_mm: float):
-    """(vertices in mm n x 3, triangles m x 3, lobe of each vertex, repeat of each vertex j * columns + i) of the tiled model."""
-    cw, ch = stitch["cell_px"]
-    lattice = np.array(next(iter(stitch["pictures"].values()))["rows"]) / px_per_mm
-    unit = np.stack([lattice[0] / cw, lattice[1] / ch])
-    order = np.array(stitch["height"])
-    base = (order - order.min()) / max(np.ptp(order), 1e-9) * relief_um / 1000
-    shapes = [{"centre": c, "size": s, "angle": a, "bend": b} for c, s, a, b in zip(stitch["centre_cell_px"], stitch["size_px"], stitch["angle"], stitch["bend"])]
-    meshes = [dome(s) for s in shapes]
-    vertices, triangles, lobe_of, repeat_of = [], [], [], []
-    for j in range(rows_count):
-        for i in range(columns):
-            for k, (verts, tris) in enumerate(meshes):
-                width_mm = shapes[k]["size"][1] / px_per_mm
-                xy = (verts[:, :2] + [i * cw, j * ch]) @ unit
-                z = base[k] + THICKNESS_SHARE * width_mm * verts[:, 2]
-                triangles.append(tris + sum(len(v) for v in vertices))
-                vertices.append(np.column_stack([xy, z]))
-                lobe_of += [k] * len(verts)
-                repeat_of += [j * columns + i] * len(verts)
-    return np.vstack(vertices).astype(np.float32), np.vstack(triangles).astype(np.int32), np.array(lobe_of), np.array(repeat_of)
+def build(columns: int, rows: int, width: float, pitch: float, radius: float, ratio: float, bulge: float, depth: float, loop: float):
+    """(vertices n x 3 in mm, triangles m x 3, row of each vertex, stitch column of each vertex) of the knit, rows x columns stitches."""
+    params = np.array([bulge, depth, pitch, width, radius, ratio, loop], np.float32)
+    config = {"knit_parameters": {"loop_res": LOOP_RES, "segments": SEGMENTS}}
+    controls = knitting_core.build_parametric_control_rows(params, np.ones((rows, columns), np.float32), PARAMETER_INDEX, [PARAMETER_INDEX["loop_height"]] * rows, spl=5)
+    meshes = knitting_core.build_spline_mesh(controls, params, config, PARAMETER_INDEX, np.array([columns * width, 0.0, 0.0]))
+    quads = knitting_core.compute_knitting_faces(SEGMENTS, meshes)
+    vertices, triangles, row_of, column_of, start = [], [], [], [], 0
+    for r, ((verts, _), faces) in enumerate(zip(meshes, quads)):
+        vertices.append(verts)
+        triangles.append(np.concatenate([faces[:, [0, 1, 2]], faces[:, [0, 2, 3]]]) + start)
+        row_of += [r] * len(verts)
+        column_of += list(np.clip(np.floor(verts[:, 0] / width), 0, columns - 1).astype(int))
+        start += len(verts)
+    return np.vstack(vertices).astype(np.float32), np.vstack(triangles).astype(np.int32), np.array(row_of), np.array(column_of)
 
 
 def write_ply(path: Path, vertices: np.ndarray, triangles: np.ndarray, colours: np.ndarray) -> None:
@@ -120,10 +107,10 @@ VIEWER = """<!doctype html>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head><body>
 <div id="panel"><b>Knit model</b> <span id="count"></span>
-<label>Pattern (colour index per lobe)</label><select id="pattern"></select>
+<label>Pattern (colour index per stitch)</label><select id="pattern"></select>
 <label>Palette (change a yarn colour)</label><div class="row" id="palette"></div>
-<label>Relief x<span id="reliefValue">1.0</span></label><input id="relief" type="range" min="0" max="4" step="0.1" value="1" style="width:100%">
-<div class="row"><button id="wire">Wireframe</button><button id="flat">Flat colours</button></div>
+<label>Relief x<span id="reliefValue">1.0</span></label><input id="relief" type="range" min="0" max="3" step="0.1" value="1" style="width:100%">
+<div class="row"><button id="wire">Wireframe</button></div>
 <div style="margin-top:6px;color:#999">drag = orbit, wheel = zoom, right-drag = pan</div></div>
 <script type="module">
 import * as THREE from 'three';
@@ -144,7 +131,7 @@ const geometry = new THREE.BufferGeometry(); geometry.setAttribute('position', n
 const material = new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.55, metalness: 0.0, side: THREE.DoubleSide});
 const mesh = new THREE.Mesh(geometry, material); scene.add(mesh);
 geometry.computeBoundingBox(); const box = geometry.boundingBox, centre = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
-camera.position.set(centre.x, centre.y - size.y * 0.9, centre.z + size.x * 0.9); const controls = new OrbitControls(camera, renderer.domElement); controls.target.copy(centre); controls.update();
+camera.position.set(centre.x, centre.y - size.y * 0.5, centre.z + size.x * 0.9); const controls = new OrbitControls(camera, renderer.domElement); controls.target.copy(centre); controls.update();
 const select = document.getElementById('pattern');
 for (const k of Object.keys(patterns)) select.add(new Option(k, k));
 function paint() { const p = patterns[select.value]; for (let i = 0; i < count; i++) { const c = palette[p[i]]; colour[3 * i] = c.r; colour[3 * i + 1] = c.g; colour[3 * i + 2] = c.b; } geometry.attributes.color.needsUpdate = true; }
@@ -153,7 +140,6 @@ palette.forEach((c, i) => { const input = document.createElement('input'); input
 select.onchange = paint;
 const relief = document.getElementById('relief'); relief.oninput = () => { const s = parseFloat(relief.value); document.getElementById('reliefValue').textContent = s.toFixed(1); for (let i = 0; i < count; i++) position[3 * i + 2] = baseZ[i] * s; geometry.attributes.position.needsUpdate = true; geometry.computeVertexNormals(); };
 document.getElementById('wire').onclick = () => { material.wireframe = !material.wireframe; };
-document.getElementById('flat').onclick = () => { material.flatShading = !material.flatShading; material.needsUpdate = true; };
 paint(); geometry.computeVertexNormals();
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
@@ -164,26 +150,28 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("stitch", type=Path)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--tiles", type=int, nargs=2, default=(8, 6), metavar=("ALONG", "ACROSS"), help="repeats along and across the rows")
-    parser.add_argument("--relief-um", type=float, default=120.0, help="total range of the lobes' base heights, um")
+    parser.add_argument("--tiles", type=int, nargs=2, default=(16, 14), metavar=("STITCHES_ALONG", "ROWS"))
     parser.add_argument("--px-per-mm", type=float, default=180.0, help="the picture scale the stitch was fitted at")
+    parser.add_argument("--yarn-radius", type=float, default=0.19, help="mm")
+    parser.add_argument("--ellipse-ratio", type=float, default=0.8, help="the yarn's thickness across the fabric over its width")
+    parser.add_argument("--bulge", type=float, default=0.4, help="sideways swing of a loop, in stitches")
+    parser.add_argument("--depth", type=float, default=-0.2, help="how far a loop's legs lie in front of and behind each other, mm")
+    parser.add_argument("--loop-height", type=float, default=1.0, help="mm")
     args = parser.parse_args()
     stitch = json.loads(args.stitch.read_text(encoding="utf-8"))
     columns, rows = args.tiles
-    vertices, triangles, lobe_of, repeat_of = build(stitch, columns, rows, args.relief_um, args.px_per_mm)
-    grids = patterns(stitch)
-    if not grids:
-        grids = {"by lobe": np.tile(np.arange(len(stitch["centre_cell_px"]))[None, None] % len(stitch["palette_rgb"]), (1, 1, 1))}
-    index = {name: tiled(grid, columns, rows).reshape(rows * columns, -1)[repeat_of, lobe_of].astype(np.uint8) for name, grid in grids.items()}
+    lattice = np.array(next(iter(stitch["pictures"].values()))["rows"]) / args.px_per_mm
+    width, pitch = np.linalg.norm(lattice[0]) / STITCHES_PER_REPEAT, np.linalg.norm(lattice[1]) / STITCHES_PER_REPEAT
+    vertices, triangles, row_of, column_of = build(columns, rows, width, pitch, args.yarn_radius, args.ellipse_ratio, args.bulge, args.depth, args.loop_height)
+    index = {name: tiled(grid, columns, rows)[row_of, column_of].astype(np.uint8) for name, grid in patterns(stitch).items()}
     palette = np.array(stitch["palette_rgb"])
     args.out.mkdir(parents=True, exist_ok=True)
-    first = next(iter(index.values()))
-    write_ply(args.out / "model3d.ply", vertices, triangles, palette[first])
+    write_ply(args.out / "model3d.ply", vertices, triangles, palette[next(iter(index.values()))])
     data = {"positions": base64.b64encode(vertices.astype("<f4").tobytes()).decode("ascii"), "triangles": base64.b64encode(triangles.astype("<u4").tobytes()).decode("ascii"),
             "patterns": {name: base64.b64encode(values.tobytes()).decode("ascii") for name, values in index.items()}, "palette": palette.tolist()}
     (args.out / "model3d.html").write_text(VIEWER.replace("__DATA__", json.dumps(data)), encoding="utf-8")
     extent = np.ptp(vertices, axis=0)
-    print(f"{len(vertices):,} vertices, {len(triangles):,} triangles, {extent[0]:.1f} x {extent[1]:.1f} x {extent[2]:.2f} mm, patterns {list(index)}", flush=True)
+    print(f"stitch {width:.3f} mm wide, row {pitch:.3f} mm; {len(vertices):,} vertices, {len(triangles):,} triangles, {extent[0]:.1f} x {extent[1]:.1f} x {extent[2]:.2f} mm, patterns {list(index)}", flush=True)
 
 
 if __name__ == "__main__":
