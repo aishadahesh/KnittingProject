@@ -50,6 +50,7 @@ SWEEP_STEP = 0.00025
 CAMERA_TIMEOUT_S = 5.0
 MOVE_SLACK_S, MOVE_SLACK_FACTOR = 5.0, 2.0
 RTDE_TIMEOUT_S = 5.0
+TORN_RETRIES, TORN_BLACK_SHARE, TORN_STRIPE_LEVEL = 5, 0.05, 6.0
 CAMERA_REAPPEAR_TRIES = 20
 LATERAL_RANGE, LATERAL_STEP, LATERAL_RAMP_DEG = 0.006, 0.0005, 8
 MIN_START_Z = 0.45
@@ -203,10 +204,18 @@ def main() -> None:
             raise RuntimeError("camera stopped delivering frames")
         return result[0][1]
 
+    def intact(shot: np.ndarray) -> bool:
+        """A black or half-black frame, or one striped by the dropped USB data, is not a picture of the cloth."""
+        return (shot.max(axis=2) < 3).mean() < TORN_BLACK_SHARE and np.abs(np.diff(shot.astype(np.float32).mean(axis=0), axis=0)).mean() < TORN_STRIPE_LEVEL
+
     def frame() -> np.ndarray:
         for _ in range(FLUSH_FRAMES):
             read_frame()
-        return read_frame()
+        for _ in range(TORN_RETRIES):
+            shot = read_frame()
+            if intact(shot):
+                return shot
+        raise RuntimeError("the camera delivers black or torn frames: reseat its USB cable")
 
     records = json.loads((args.resume / "poses.json").read_text(encoding="utf-8")) if args.resume else []
 
