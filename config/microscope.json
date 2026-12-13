@@ -1,19 +1,19 @@
 {
   "camera_name": "USB2.0 UVC PC Camera",
   "lens_offset_tool_m": [
-    0.00093,
-    -0.00068
+    0.00076,
+    -0.00113
   ],
   "lens_below_flange_m": 0.076,
-  "flange_to_focus_m": 0.0908,
+  "flange_to_focus_m": 0.1154,
   "pixels_per_mm": [
     [
-      -9.8,
-      -175.0
+      -6.21,
+      -82.64
     ],
     [
-      -181.81,
-      8.7
+      -81.95,
+      5.14
     ]
   ],
   "measured_at": "2026-12-13: scale refitted before the top-down mosaic (182 px/mm, focus at flange z 0.156); the Dec 10 orbit was shot at 155 px/mm, focus z 0.160; lens offset and pivot are the Dec 10 values and unchecked",
