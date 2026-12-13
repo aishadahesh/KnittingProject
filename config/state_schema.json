@@ -97,7 +97,7 @@
       "use_row_colors",
       "row_colors",
       "dye_palette",
-      "dye_stitches_per_cycle",
+      "dye_rows_per_cycle",
       "dye_phase",
       "row_visible",
       "texture_ridge_strength",
@@ -699,7 +699,7 @@
       ],
       "use_row_colors": false,
       "dye_palette": [],
-      "dye_stitches_per_cycle": 1.0,
+      "dye_rows_per_cycle": 1.0,
       "dye_phase": 0.0,
       "render_texture_color": [
         0.8,

@@ -1011,19 +1011,17 @@ def _draw_dye_controls(state, rebuild_current_mesh):
         imgui.same_line()
         if imgui.button(f"{part}##dye_part_{part}"):
             state.push_undo("Dye cycle")
-            state.dye_palette = model['dye_palette']
-            state.dye_stitches_per_cycle = model['stitches_per_cycle']
-            rebuild_current_mesh()
+            state.apply_part_model(model)
     if state.dye_palette:
         imgui.same_line()
         if imgui.button("Off##dye_off"):
             state.push_undo("Dye cycle")
             state.dye_palette = []
             rebuild_current_mesh()
-        changed_cycle, cycle = imgui.slider_float("Stitches per cycle##dye_cycle", float(state.dye_stitches_per_cycle), 0.5, 2.0, "%.3f")
+        changed_cycle, cycle = imgui.slider_float("Rows per cycle##dye_cycle", float(state.dye_rows_per_cycle), 0.5, 2.0, "%.3f")
         changed_phase, phase = imgui.slider_float("Phase##dye_phase", float(state.dye_phase), 0.0, 1.0, "%.2f")
         if changed_cycle or changed_phase:
-            state.dye_stitches_per_cycle, state.dye_phase = cycle, phase
+            state.dye_rows_per_cycle, state.dye_phase = cycle, phase
             rebuild_current_mesh()
 
 

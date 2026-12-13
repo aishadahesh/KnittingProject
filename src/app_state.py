@@ -8,7 +8,7 @@ import numpy as np
 
 import crochet_core
 import paths
-from part_model import dye_meshes, ring_arclength
+from part_model import dye_meshes
 from persistence import json_ready, state_value, write_json
 
 from knitting_core import (
@@ -873,8 +873,7 @@ class AppState:
         display_vl, display_fl, display_meta = self.build_display_meshes_precise(vl, compute_knitting_faces(segments, vl), meta)
         if not self.dye_palette:
             return display_vl, display_fl, display_meta
-        cycle_length = ring_arclength(*vl[0])[-1] / self.bitmap_size[1] * self.dye_stitches_per_cycle
-        tubes, bins, sources = dye_meshes(display_vl, cycle_length, self.dye_phase, len(self.dye_palette))
+        tubes, bins, sources = dye_meshes(display_vl, row_base_pitch(self.ctrl_rows) * self.dye_rows_per_cycle, self.dye_phase, len(self.dye_palette))
         return tubes, [compute_knitting_faces(segments, [tube])[0] for tube in tubes], [{**display_meta[s], 'row': b} for b, s in zip(bins, sources)]
 
     def active_colors(self):
@@ -1253,6 +1252,18 @@ class AppState:
         rows, cols = int(self.bitmap_size[0]), int(self.bitmap_size[1])
         self.loop_height_overrides = np.zeros((rows, cols), dtype=bool)
         return self._sync_loop_heights()
+
+    def apply_part_model(self, model):
+        """Take a part's fitted dye, stitch shape and row pitch (config/part_models.json) and rebuild the fabric from them."""
+        self.dye_palette = model['dye_palette']
+        self.dye_rows_per_cycle = model['rows_per_cycle']
+        self.dye_phase = model['dye_phase']
+        for name, value in model['shape'].items():
+            for index in [self._pidx[name]] if name in self._pidx else self._lh_idx:
+                self.params[index] = value
+        width_mm, height_mm = model['stitch_mm']
+        self.params[self._pidx['dy']] = self.params[self._pidx['stitch_width']] * height_mm / width_mm
+        self.rebuild_spline_from_params()
 
     def _fresh_rebuild_rows(self):
         self._sync_loop_heights()

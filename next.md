@@ -22,14 +22,15 @@
 - Next: fix the tilted views' geometry before training again: fit the lens offset and camera-axis tilt from view-to-view registration of tilted views (homography or photometric, not epipolar), or re-run the pivot fit with more azimuths and tilts of 20-30 degrees and then rescan.
 - Not yet done: the app's tool offset and collision capsules still assume the endoscope, and the 3D model still draws the endoscope mount.
 
-## Part 10 dyed-yarn model: colour done, stitch shape not (Dec 13)
+## Part 10 dyed-yarn model: better, still rough (Dec 13)
 
-- Finding: the yarn is one space-dyed yarn (red, yellow, blue, dark brown along its length), not one colour per row; every stitch shows the whole cycle, which is about one stitch row (0.84 mm).
-  A part's overall colour then depends on how the dye cycle length meets the stitch length (`dye_stitches_per_cycle`), which is what parts 6, 8 and 9 should show.
-- Done: `scripts/fit_part_model.py 10 <orbit>/cell/unit_cell.npz` writes `config/part_models.json` (stitch mm, 24-colour dye palette from one stitch row); `src/part_model.py` cuts each tube into colour runs by arclength; `AppState.prepare_display_meshes` uses it when `dye_palette` is set; Material panel has "Dyed yarn of part" buttons, cycle and phase sliders. Unit tests in `tests/test_part_model.py`.
-- Not done: the default stitch path is an open S-loop, not the tight V of the photo, even at radius 0.7 (the defaults already have the photo's width to row ratio 0.75). Fit `stitch_bulge`, `stitch_z`, `loop_height_*`, `radius` against `cell/unit_cell.npz`, then set them with the palette when a part is loaded.
-- Not done: `dye_phase` (where red starts along the stitch) is left at 0, untuned; the cycle against the mosaic looks like 1.0 to 1.1 stitches (mosaic colour period 166 px against a 153 px row pitch at 182 px/mm), so check `stitches_per_cycle` once geometry fits.
-- Not done: textured version (the renderer takes one flat colour per mesh, no UVs); the app display path has not been looked at on screen, and picking in dye mode maps to palette bins, not rows.
+- Finding: the yarn is one space-dyed yarn (red, yellow, blue, dark brown), not one colour per row; each stitch row shows the whole cycle, and both legs of a V have the same colour at the same height.
+  So colour is a function of height in the row lattice (`src/part_model.py`), not of yarn length (that coloured the two legs differently).
+  A part's overall colour then depends on how the dye cycle (`dye_rows_per_cycle`, `dye_phase`) meets the rows; parts 6, 8 and 9 should show other values.
+- Done: `scripts/fit_part_model.py 10 <orbit>/cell/unit_cell.npz` writes `config/part_models.json` (stitch mm, dye palette from the bottom of a stitch row up, `STITCH_SHAPE`, dye phase); `AppState.apply_part_model` (Material panel, "Dyed yarn of part") applies palette, shape and row pitch. Tests in `tests/test_part_model.py`.
+- Shape is tuned by eye, not fitted: a differential-evolution fit of the shape to the blurred colour bands ran the yarn in flat strips (lower loss, wrong look), so only the dye phase is fitted. Result: plump legs and the right colour bands, but the V's are rounder than the photo's, holes remain between legs, and yellow is thin.
+- Not done: a loss that sees structure (edges, the dark V tips) so the shape can be fitted; `knitting_core`'s loop is an up-and-down curve per stitch, so a true V stitch may need its own control rows.
+- Not done: textured version (renderer takes one flat colour per mesh, no UVs); the app has not been looked at on screen; picking in dye mode maps to palette bins, not rows.
 - Parts 6, 8 and 9: run `fit_part_model.py N` on their `cell/unit_cell.npz` once their scans finish and `microscope_cell.py` has been run on them.
 
 ## Parts splats: done (Nov 21)
