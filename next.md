@@ -2,7 +2,9 @@
 
 ## Ideas to test next (Dec 13)
 
-- Rope model (`src/knit_ropes.py`, `scripts/microscope_ropes.py`): on part 10 the fit finds rows alternating red and blue (red rows also hold the yellow, blue rows the black), stitch 0.553 mm, row pitch 0.415 mm, loop height 0.18 mm; part 6 gives the same loop height (0.187). Next: parts 8 and 9, the colour reading for white and dark areas, the yarn radius (stuck at its lower bound).
+- Rope model (`src/knit_ropes.py`, `scripts/microscope_ropes.py`, `scripts/microscope_rope_model.py`): fitted on parts 6, 8, 9, 10; every part is two yarns alternating by row, the stitch shape is shared (width 0.55, pitch 0.42, loop 0.20, depth 0.14 mm; the yarn radius is pitch / 2 and a free height offset replaced the fitted radius).
+  The output (mesh and Gaussian PLYs, `model.html` viewer with pattern, palette and relief) reads as flat stripes, not knitting: the Chamfer fit gives loops only 0.2 mm high, while the photos show V arches taller than a row.
+  Next: fit the loop shape against the photos (render against the close-up tiles), which is where the edit-mode error loop below fits; part 6's pattern is still messy.
 - The user's idea: optimise Edit Mode's own model by trial edits, keeping an edit only if the error against the scan falls (`src/scan_fit.py` has the projection and photo-fit pieces; `scripts/fit_stitch_model.py` the gsplat photo loss).
 
 ## Microscope: parts 6, 8, 9 and the 3D stitch model (Dec 13)
