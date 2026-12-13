@@ -48,6 +48,8 @@ FABRIC_PARTS_JSON = CONFIG_DIR / "fabric_parts.json"
 
 # The USB microscope on the flange: its lens offset from the tool axis and its image scale (scripts/microscope_scan.py).
 MICROSCOPE_JSON = CONFIG_DIR / "microscope.json"
+# Each scanned part's fitted stitch size and dye palette (scripts/fit_part_model.py).
+PART_MODELS_JSON = CONFIG_DIR / "part_models.json"
 
 # Downloaded model weights - fetched by scripts, never committed. MobileSAM is the fabric
 # check's segmentation model (scripts/fetch_mobilesam.py).

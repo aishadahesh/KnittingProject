@@ -22,6 +22,16 @@
 - Next: fix the tilted views' geometry before training again: fit the lens offset and camera-axis tilt from view-to-view registration of tilted views (homography or photometric, not epipolar), or re-run the pivot fit with more azimuths and tilts of 20-30 degrees and then rescan.
 - Not yet done: the app's tool offset and collision capsules still assume the endoscope, and the 3D model still draws the endoscope mount.
 
+## Part 10 dyed-yarn model: colour done, stitch shape not (Dec 13)
+
+- Finding: the yarn is one space-dyed yarn (red, yellow, blue, dark brown along its length), not one colour per row; every stitch shows the whole cycle, which is about one stitch row (0.84 mm).
+  A part's overall colour then depends on how the dye cycle length meets the stitch length (`dye_stitches_per_cycle`), which is what parts 6, 8 and 9 should show.
+- Done: `scripts/fit_part_model.py 10 <orbit>/cell/unit_cell.npz` writes `config/part_models.json` (stitch mm, 24-colour dye palette from one stitch row); `src/part_model.py` cuts each tube into colour runs by arclength; `AppState.prepare_display_meshes` uses it when `dye_palette` is set; Material panel has "Dyed yarn of part" buttons, cycle and phase sliders. Unit tests in `tests/test_part_model.py`.
+- Not done: the default stitch path is an open S-loop, not the tight V of the photo, even at radius 0.7 (the defaults already have the photo's width to row ratio 0.75). Fit `stitch_bulge`, `stitch_z`, `loop_height_*`, `radius` against `cell/unit_cell.npz`, then set them with the palette when a part is loaded.
+- Not done: `dye_phase` (where red starts along the stitch) is left at 0, untuned; the cycle against the mosaic looks like 1.0 to 1.1 stitches (mosaic colour period 166 px against a 153 px row pitch at 182 px/mm), so check `stitches_per_cycle` once geometry fits.
+- Not done: textured version (the renderer takes one flat colour per mesh, no UVs); the app display path has not been looked at on screen, and picking in dye mode maps to palette bins, not rows.
+- Parts 6, 8 and 9: run `fit_part_model.py N` on their `cell/unit_cell.npz` once their scans finish and `microscope_cell.py` has been run on them.
+
 ## Parts splats: done (Nov 21)
 
 - All 40 parts of the Nov 19 real-arm tour are splatted by `scripts/splat_parts.py --since ur5_20261119_125728`: per part `splat_dataset_colmap`, `splat_output_colmap` (held-out PSNR 22.7-25.6 dB, median 24.1) and `export/splat_partNN.ply`; numbers in `robot_scans/splat_parts.csv`.

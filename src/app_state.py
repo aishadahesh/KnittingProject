@@ -8,6 +8,7 @@ import numpy as np
 
 import crochet_core
 import paths
+from part_model import dye_meshes, ring_arclength
 from persistence import json_ready, state_value, write_json
 
 from knitting_core import (
@@ -868,10 +869,17 @@ class AppState:
             randomness=float(self.fiber_geometry_randomness),
             twist=float(self.fiber_geometry_twist),
         )
-        fl = compute_knitting_faces(self.config['knit_parameters']['segments'], vl)
-        return self.build_display_meshes_precise(vl, fl, meta)
+        segments = int(self.config['knit_parameters']['segments'])
+        display_vl, display_fl, display_meta = self.build_display_meshes_precise(vl, compute_knitting_faces(segments, vl), meta)
+        if not self.dye_palette:
+            return display_vl, display_fl, display_meta
+        cycle_length = ring_arclength(*vl[0])[-1] / self.bitmap_size[1] * self.dye_stitches_per_cycle
+        tubes, bins, sources = dye_meshes(display_vl, cycle_length, self.dye_phase, len(self.dye_palette))
+        return tubes, [compute_knitting_faces(segments, [tube])[0] for tube in tubes], [{**display_meta[s], 'row': b} for b, s in zip(bins, sources)]
 
     def active_colors(self):
+        if self.dye_palette:
+            return [list(colour) for colour in self.dye_palette]
         base_colors = self.row_colors if self.use_row_colors else [self.single_model_color]
         if bool(self.get('scanner_preview_grid_enabled', False)):
             rows = max(1, int(self.get('scanner_rows', 1)))

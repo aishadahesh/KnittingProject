@@ -999,6 +999,34 @@ GEOMETRY_PARAM_LABELS = {
 }
 
 
+def _draw_dye_controls(state, rebuild_current_mesh):
+    """The yarn's dye cycle fitted from a scanned part (config/part_models.json), laid along the yarn's length."""
+    try:
+        parts = json.loads(paths.PART_MODELS_JSON.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        parts = {}
+        state.status_msg = f"No part models: {error}"
+    imgui.text("Dyed yarn of part:")
+    for part, model in parts.items():
+        imgui.same_line()
+        if imgui.button(f"{part}##dye_part_{part}"):
+            state.push_undo("Dye cycle")
+            state.dye_palette = model['dye_palette']
+            state.dye_stitches_per_cycle = model['stitches_per_cycle']
+            rebuild_current_mesh()
+    if state.dye_palette:
+        imgui.same_line()
+        if imgui.button("Off##dye_off"):
+            state.push_undo("Dye cycle")
+            state.dye_palette = []
+            rebuild_current_mesh()
+        changed_cycle, cycle = imgui.slider_float("Stitches per cycle##dye_cycle", float(state.dye_stitches_per_cycle), 0.5, 2.0, "%.3f")
+        changed_phase, phase = imgui.slider_float("Phase##dye_phase", float(state.dye_phase), 0.0, 1.0, "%.2f")
+        if changed_cycle or changed_phase:
+            state.dye_stitches_per_cycle, state.dye_phase = cycle, phase
+            rebuild_current_mesh()
+
+
 def _draw_appearance_controls(state, rebuild_current_mesh, is_knit=True):
     if imgui.collapsing_header("Material", imgui.TreeNodeFlags_.default_open):
         changed_mode, use_row_colors = imgui.checkbox("Colors per row##rowcolors", bool(state.use_row_colors))
@@ -1006,6 +1034,7 @@ def _draw_appearance_controls(state, rebuild_current_mesh, is_knit=True):
             state.push_undo("Color mode")
             state.use_row_colors = use_row_colors
             rebuild_current_mesh()
+        _draw_dye_controls(state, rebuild_current_mesh)
         if not state.use_row_colors:
             changed_c, new_col = imgui.color_edit3("Model color##single_color", tuple(float(x) for x in state.single_model_color[:3]))
             if changed_c:
