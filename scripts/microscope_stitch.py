@@ -1,13 +1,14 @@
-"""One shared stitch of lobes, tiled on the fabric's lattice and fitted to a top-down microscope picture.
+"""One shared stitch of lobes, tiled on each picture's lattice and fitted to top-down microscope pictures of several parts.
 
-    .venv-splat\\Scripts\\python.exe scripts\\microscope_stitch.py PICTURE [--shifts 120 0 0 0]
+    .venv-splat\\Scripts\\python.exe scripts\\microscope_stitch.py PICTURE [PICTURE ...] --out FOLDER [--shifts 120 0 0 0]
 
-The stitch repeat (rows a and b, found as in scripts/microscope_cell.py) is cut into --lobes bent ellipses with a
-shape, a direction and a height - found as the brightest peaks of the average of every copy of the stitch in the picture.
-The lobes' shapes and heights are shared by all copies (the structure); each copy has its own colour per lobe and a small
-offset (the pattern). The picture is rendered as in scripts/microscope_vectorize.py and the shared shapes and each copy's
-colours are fitted by gradient descent to the picture's yarn layer. Then every colour is snapped to one of FAMILIES colours
-(k-means in CIELAB): a colour index per lobe per copy. Recolouring changes the palette, not a pixel.
+Every picture's stitch repeat (rows a and b, found as in scripts/microscope_cell.py) is rectified to one cell of
+cw x ch pixels; the average of every copy of the stitch, in every picture, is cut into --lobes bent ellipses (the brightest
+well-spaced peaks) with a direction, a size and a height. Those shapes and heights are shared by all copies in all
+pictures (the structure); each copy has its own colour per lobe and a small offset (the pattern). Pictures are rendered as
+in scripts/microscope_vectorize.py and fitted by gradient descent to their yarn layers (the white fibres taken out). Then
+colours are snapped to FAMILIES colours (k-means in CIELAB): a colour index per lobe per copy. Recolouring changes the
+palette, not a pixel. One picture alone gives that part's own stitch; several pictures test whether the structure is shared.
 """
 
 from __future__ import annotations
@@ -28,61 +29,75 @@ from microscope_cell import WINDOW_MARGIN, copies, lattice, split_fibres  # noqa
 from microscope_vectorize import BACKGROUND_WEIGHT, DEPTH_SHARPNESS, EDGE_SOFTNESS, HIGHLIGHT, SHADOW, orientation_field  # noqa: E402
 
 WORK_SCALE = 0.5
-PEAK_BLUR_PX = 5.0
-PEAK_SPACING_SHARE = 0.09
-LOBE_LENGTH_SHARE, LOBE_ASPECT = 0.13, 0.6
+PEAK_BLUR_PX = 4.0
+PEAK_SPACING_SHARE = 0.07
+LOBE_LENGTH_SHARE, LOBE_ASPECT = 0.12, 0.6
 STEPS = 1500
-LEARNING_RATES = {"centre": 0.3, "angle": 0.01, "size": 0.01, "bend": 0.01, "height": 0.02, "colour": 0.03, "offset": 0.2}
+LEARNING_RATES = {"centre": 0.3, "angle": 0.01, "size": 0.01, "bend": 0.01, "height": 0.02}
+PICTURE_RATES = {"colour": 0.03, "offset": 0.2}
 OFFSET_WEIGHT = 0.0002
 FAMILIES = 4
 
 
-def template(average: np.ndarray, size: tuple[int, int], rho: float, count: int) -> np.ndarray:
+def template(average: np.ndarray, size: tuple[int, int], count: int) -> np.ndarray:
     """The `count` brightest well-spaced peaks of the average copy as lobes, rows (x, y, angle, length, width) in cell pixels."""
     cw, ch = size
     mx, my = int(WINDOW_MARGIN * cw), int(WINDOW_MARGIN * ch)
     grey = cv2.GaussianBlur(cv2.cvtColor(average, cv2.COLOR_BGR2GRAY), (0, 0), PEAK_BLUR_PX)
     field = orientation_field(cv2.cvtColor(average, cv2.COLOR_BGR2GRAY), 1.0)
     spacing = PEAK_SPACING_SHARE * cw
-    peaks = np.argwhere(grey == cv2.dilate(grey, np.ones((5, 5), np.uint8)))
     chosen = []
-    for y, x in sorted(peaks.tolist(), key=lambda p: -grey[p[0], p[1]]):
-        inside = 0 <= x - mx < cw and 0 <= y - my < ch
-        if inside and all(math.hypot(x - u, y - v) >= spacing for u, v in chosen) and len(chosen) < count:
+    for y, x in sorted(np.argwhere(grey == cv2.dilate(grey, np.ones((5, 5), np.uint8))).tolist(), key=lambda p: -grey[p[0], p[1]]):
+        if 0 <= x - mx < cw and 0 <= y - my < ch and len(chosen) < count and all(math.hypot(x - u, y - v) >= spacing for u, v in chosen):
             chosen.append((x, y))
-    return np.array([(x - mx, y - my, field[y, x] - rho, LOBE_LENGTH_SHARE * cw, LOBE_LENGTH_SHARE * cw * LOBE_ASPECT) for x, y in chosen], np.float32)
+    return np.array([(x - mx, y - my, field[y, x], LOBE_LENGTH_SHARE * cw, LOBE_LENGTH_SHARE * cw * LOBE_ASPECT) for x, y in chosen], np.float32)
+
+
+def instances(shape: tuple[int, int], rows: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Photo position of every copy's origin (cell pixel 0, 0) whose cell touches the picture."""
+    h, w = shape
+    centre = np.array([w / 2, h / 2])
+    origins = [centre + rows.T @ np.array([i, j], float) for i in range(-8, 9) for j in range(-8, 9)]
+    reach = np.abs(rows).sum(0).max()
+    return np.array([o for o in origins if -reach < o[0] < w and -reach < o[1] < h], np.float32)
 
 
 class Stitch(torch.nn.Module):
-    def __init__(self, lobes: np.ndarray, origins: np.ndarray, rows: np.ndarray, colours: np.ndarray):
+    def __init__(self, lobes: np.ndarray, size: tuple[int, int], pictures: list[dict]):
         super().__init__()
-        self.register_buffer("origins", torch.tensor(origins, dtype=torch.float32))
-        self.register_buffer("basis", torch.tensor(rows, dtype=torch.float32))
-        self.rho = math.atan2(rows[0, 1], rows[0, 0])
-        self.cell = (float(np.linalg.norm(rows[0])), float(np.linalg.norm(rows[1])))
+        self.size_px = size
         self.centre = torch.nn.Parameter(torch.tensor(lobes[:, :2]))
         self.angle = torch.nn.Parameter(torch.tensor(lobes[:, 2]))
         self.size = torch.nn.Parameter(torch.log(torch.tensor(lobes[:, 3:5])))
         self.bend = torch.nn.Parameter(torch.zeros(len(lobes)))
         self.height = torch.nn.Parameter(torch.rand(len(lobes)) * 0.2)
-        self.colour = torch.nn.Parameter(torch.logit(torch.tensor(colours).clamp(0.02, 0.98)))
-        self.offset = torch.nn.Parameter(torch.zeros(len(origins), 2))
         self.background = torch.nn.Parameter(torch.logit(torch.tensor([0.05, 0.05, 0.05])))
+        self.pictures = pictures
+        self.colour = torch.nn.ParameterList([torch.nn.Parameter(torch.logit(torch.tensor(p["colours"]).clamp(0.02, 0.98))) for p in pictures])
+        self.offset = torch.nn.ParameterList([torch.nn.Parameter(torch.zeros(len(p["origins"]), 2)) for p in pictures])
 
     def groups(self):
-        return [{"params": [getattr(self, name)], "lr": rate} for name, rate in LEARNING_RATES.items()] + [{"params": [self.background], "lr": 0.02}]
+        return ([{"params": [getattr(self, name)], "lr": rate} for name, rate in LEARNING_RATES.items()]
+                + [{"params": [self.background], "lr": 0.02}, {"params": list(self.colour), "lr": PICTURE_RATES["colour"]},
+                   {"params": list(self.offset), "lr": PICTURE_RATES["offset"]}])
 
-    def forward(self, grid: torch.Tensor, scale: float, colours: torch.Tensor | None = None):
-        """(render H x W x 3, height H x W) of every copy of the stitch over the pixel grid (H x W x 2) at `scale` of full size."""
-        n, k = len(self.origins), len(self.centre)
-        unit = torch.stack([self.basis[0] / self.cell[0], self.basis[1] / self.cell[1]])
-        place = (self.origins[:, None] + self.centre[None] @ unit + self.offset[:, None]).reshape(n * k, 2) * scale
-        angle = (self.angle[None] + self.rho).expand(n, k).reshape(-1)
-        length = torch.exp(self.size[:, 0])[None].expand(n, k).reshape(-1) * scale
-        width = torch.exp(self.size[:, 1])[None].expand(n, k).reshape(-1) * scale
+    def forward(self, p: int, grid: torch.Tensor, scale: float, colours: torch.Tensor | None = None):
+        """(render H x W x 3, height H x W) of every copy of the stitch in picture `p` over the pixel grid (H x W x 2)."""
+        picture = self.pictures[p]
+        device = self.centre.device
+        origins = torch.tensor(picture["origins"], device=device)
+        rows = torch.tensor(picture["rows"], dtype=torch.float32, device=device)
+        n, k = len(origins), len(self.centre)
+        cw, ch = self.size_px
+        unit = torch.stack([rows[0] / cw, rows[1] / ch])
+        grow = float(np.linalg.norm(picture["rows"][0])) / cw
+        place = (origins[:, None] + self.centre[None] @ unit + self.offset[p][:, None]).reshape(n * k, 2) * scale
+        angle = (self.angle[None] + math.atan2(picture["rows"][0][1], picture["rows"][0][0])).expand(n, k).reshape(-1)
+        length = torch.exp(self.size[:, 0])[None].expand(n, k).reshape(-1) * grow * scale
+        width = torch.exp(self.size[:, 1])[None].expand(n, k).reshape(-1) * grow * scale
         bend = self.bend[None].expand(n, k).reshape(-1)
         high = self.height[None].expand(n, k).reshape(-1)
-        paint = torch.sigmoid(self.colour if colours is None else colours).reshape(n * k, 3)
+        paint = torch.sigmoid(self.colour[p] if colours is None else colours).reshape(n * k, 3)
         offset = grid[None] - place[:, None, None]
         cos, sin = torch.cos(angle)[:, None, None], torch.sin(angle)[:, None, None]
         along = cos * offset[..., 0] + sin * offset[..., 1]
@@ -97,14 +112,6 @@ class Stitch(torch.nn.Module):
         return colour, (weights * (high[:, None, None] + 0.3 * shade)).sum(0)
 
 
-def instances(shape: tuple[int, int], rows: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-    """Photo position of every copy's origin (cell pixel 0, 0) whose cell touches the picture."""
-    h, w = shape
-    centre = np.array([w / 2, h / 2])
-    origins = [centre + rows.T @ np.array([i, j], float) for i in range(-8, 9) for j in range(-8, 9)]
-    return np.array([o for o in origins if -size[0] < o[0] < w and -size[1] < o[1] < h], np.float32)
-
-
 def snap(colours: np.ndarray):
     """Colours (n x 3, rgb 0-1) as k-means indices over FAMILIES CIELAB centres: (index per row, palette rgb)."""
     lab = cv2.cvtColor(colours[None].astype(np.float32), cv2.COLOR_RGB2LAB)[0]
@@ -112,73 +119,92 @@ def snap(colours: np.ndarray):
     return labels.ravel(), np.clip(cv2.cvtColor(centres[None], cv2.COLOR_LAB2RGB)[0], 0, 1)
 
 
+def recoloured_palette(palette: np.ndarray, shifts: list[float]) -> np.ndarray:
+    """The palette with its colours' CIELAB hues turned by `shifts` degrees, in hue order."""
+    lab = cv2.cvtColor(palette[None].astype(np.float32), cv2.COLOR_RGB2LAB)[0]
+    moved = palette.copy()
+    for family, shift in zip(np.argsort(np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360), shifts):
+        turn = math.radians(shift)
+        a, b = lab[family, 1], lab[family, 2]
+        new = lab[family].copy()
+        new[1], new[2] = a * math.cos(turn) - b * math.sin(turn), a * math.sin(turn) + b * math.cos(turn)
+        moved[family] = np.clip(cv2.cvtColor(new[None, None], cv2.COLOR_LAB2RGB)[0, 0], 0, 1)
+    return moved
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("picture", type=Path)
+    parser.add_argument("pictures", type=Path, nargs="+")
+    parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--lobes", type=int, default=16, help="lobes per copy of the stitch")
-    parser.add_argument("--shifts", type=float, nargs="*", help="degrees of hue per palette colour (CIELAB hue order of the palette)")
+    parser.add_argument("--shifts", type=float, nargs="*", help="degrees of hue per palette colour, in CIELAB hue order")
     args = parser.parse_args()
-    shot = cv2.imread(str(args.picture)).astype(np.float32) / 255
-    yarn = split_fibres(shot[None])[0][0]
-    rows = lattice(shot)
-    size = (int(round(np.linalg.norm(rows[0]))), int(round(np.linalg.norm(rows[1]))))
-    windows, valid, _ = copies(yarn, rows, size)
-    average = (windows * valid[..., None]).sum(0) / np.maximum(valid.sum(0), 1e-6)[..., None]
-    lobes = template(average.astype(np.float32), size, math.atan2(rows[0, 1], rows[0, 0]), args.lobes)
-    origins = instances(shot.shape[:2], rows, size)
-    print(f"cell {size[0]} x {size[1]} px, {len(lobes)} lobes, {len(origins)} copies, {len(lobes) * len(origins)} lobes in all", flush=True)
+    args.out.mkdir(parents=True, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    blurred = cv2.GaussianBlur(yarn, (0, 0), 3.0)
-    unit = np.stack([rows[0] / size[0], rows[1] / size[1]])
-    seeds = np.array([[blurred[int(np.clip(p[1], 0, shot.shape[0] - 1)), int(np.clip(p[0], 0, shot.shape[1] - 1)), ::-1]
-                       for p in origins + l[:2] @ unit] for l in lobes], np.float32).transpose(1, 0, 2)
-    model = Stitch(lobes, origins, rows, seeds).to(device)
-    work = cv2.resize(yarn, None, fx=WORK_SCALE, fy=WORK_SCALE, interpolation=cv2.INTER_AREA)
-    target = torch.tensor(work[..., ::-1].copy(), device=device)
-    ys, xs = torch.meshgrid(torch.arange(work.shape[0], device=device), torch.arange(work.shape[1], device=device), indexing="ij")
-    grid = torch.stack([xs, ys], -1).float()
+    shots = [cv2.imread(str(path)).astype(np.float32) / 255 for path in args.pictures]
+    yarns = [split_fibres(shot[None])[0][0] for shot in shots]
+    rows = [lattice(shot) for shot in shots]
+    size = (int(round(np.linalg.norm(rows[0][0]))), int(round(np.linalg.norm(rows[0][1]))))
+    averages = []
+    for yarn, r in zip(yarns, rows):
+        windows, valid, _ = copies(yarn, r, size)
+        averages.append((windows * valid[..., None]).sum(0) / np.maximum(valid.sum(0), 1e-6)[..., None])
+        print(f"{args.pictures[len(averages) - 1].name}: repeat {np.linalg.norm(r[0]):.0f} x {np.linalg.norm(r[1]):.0f} px, {len(windows)} whole copies", flush=True)
+    lobes = template(np.mean(averages, axis=0).astype(np.float32), size, args.lobes)
+    pictures = []
+    for yarn, r in zip(yarns, rows):
+        origins = instances(yarn.shape[:2], r, size)
+        blurred = cv2.GaussianBlur(yarn, (0, 0), 3.0)
+        unit = np.stack([r[0] / size[0], r[1] / size[1]])
+        seeds = np.array([[blurred[int(np.clip(q[1], 0, yarn.shape[0] - 1)), int(np.clip(q[0], 0, yarn.shape[1] - 1)), ::-1]
+                           for q in origins + l[:2] @ unit] for l in lobes], np.float32).transpose(1, 0, 2)
+        pictures.append({"rows": r, "origins": origins, "colours": seeds})
+    print(f"{len(lobes)} lobes per stitch, {sum(len(p['origins']) for p in pictures)} copies in {len(pictures)} picture(s)", flush=True)
+    model = Stitch(lobes, size, pictures).to(device)
+    works = [cv2.resize(yarn, None, fx=WORK_SCALE, fy=WORK_SCALE, interpolation=cv2.INTER_AREA) for yarn in yarns]
+    targets = [torch.tensor(w[..., ::-1].copy(), device=device) for w in works]
+    grids = [torch.stack(torch.meshgrid(torch.arange(w.shape[1], device=device), torch.arange(w.shape[0], device=device), indexing="xy"), -1).float() for w in works]
     optimiser = torch.optim.Adam(model.groups())
     for step in range(1, STEPS + 1):
         optimiser.zero_grad()
-        render, _ = model(grid, WORK_SCALE)
-        loss = (render - target).pow(2).mean() + OFFSET_WEIGHT * model.offset.pow(2).mean()
-        loss.backward()
+        total = 0.0
+        for p in range(len(pictures)):
+            render, _ = model(p, grids[p], WORK_SCALE)
+            loss = (render - targets[p]).pow(2).mean() + OFFSET_WEIGHT * model.offset[p].pow(2).mean()
+            (loss / len(pictures)).backward()
+            total += loss.item() / len(pictures)
         optimiser.step()
         if step % 150 == 0:
-            print(f"step {step}: loss {loss.item():.5f}", flush=True)
-    out = args.picture.parent / "stitch"
-    out.mkdir(exist_ok=True)
-    with torch.no_grad():
-        render, height = model(grid, WORK_SCALE)
-        mse = float(((render - target) ** 2).mean())
-        print(f"render PSNR {-10 * math.log10(mse):.2f} dB at {WORK_SCALE:g} of full size", flush=True)
-        paint = torch.sigmoid(model.colour).reshape(-1, 3).cpu().numpy()
-        index, palette = snap(paint)
-        snapped, _ = model(grid, WORK_SCALE, torch.logit(torch.tensor(palette[index].reshape(len(origins), len(lobes), 3), device=device).clamp(0.02, 0.98)))
-        print(f"snapped to {FAMILIES} colours: PSNR {-10 * math.log10(float(((snapped - target) ** 2).mean())):.2f} dB", flush=True)
+            print(f"step {step}: loss {total:.5f}", flush=True)
     to_bgr = lambda image: (image.cpu().numpy()[..., ::-1] * 255).astype(np.uint8)
-    relief = height.cpu().numpy()
-    cv2.imwrite(str(out / "yarn_layer.png"), (work * 255).astype(np.uint8))
-    cv2.imwrite(str(out / "render.png"), to_bgr(render))
-    cv2.imwrite(str(out / "render_snapped.png"), to_bgr(snapped))
-    cv2.imwrite(str(out / "height.png"), cv2.applyColorMap(((relief - relief.min()) / np.ptp(relief) * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS))
-    (out / "stitch.json").write_text(json.dumps({
-        "lattice_px": rows.tolist(), "cell_px": size, "palette_rgb": palette.tolist(), "colour_index": index.reshape(len(origins), len(lobes)).tolist(),
-        "centre_cell_px": model.centre.tolist(), "angle": model.angle.tolist(), "size_px": torch.exp(model.size).tolist(),
-        "bend": model.bend.tolist(), "height": model.height.tolist()}), encoding="utf-8")
-    if args.shifts:
-        lab = cv2.cvtColor(palette[None].astype(np.float32), cv2.COLOR_RGB2LAB)[0]
-        order = np.argsort(np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360)
-        moved = palette.copy()
-        for rank, family in enumerate(order[:len(args.shifts)]):
-            turn = math.radians(args.shifts[rank])
-            a, b = lab[family, 1], lab[family, 2]
-            lab_new = lab[family].copy()
-            lab_new[1], lab_new[2] = a * math.cos(turn) - b * math.sin(turn), a * math.sin(turn) + b * math.cos(turn)
-            moved[family] = np.clip(cv2.cvtColor(lab_new[None, None], cv2.COLOR_LAB2RGB)[0, 0], 0, 1)
-        with torch.no_grad():
-            recoloured, _ = model(grid, WORK_SCALE, torch.logit(torch.tensor(moved[index].reshape(len(origins), len(lobes), 3), device=device).clamp(0.02, 0.98)))
-        cv2.imwrite(str(out / "render_recoloured.png"), to_bgr(recoloured))
+    summary = {"lobes": len(lobes), "cell_px": size, "pictures": {}}
+    with torch.no_grad():
+        paints = np.concatenate([torch.sigmoid(c).reshape(-1, 3).cpu().numpy() for c in model.colour])
+        index, palette = snap(paints)
+        moved = recoloured_palette(palette, args.shifts) if args.shifts else None
+        start = 0
+        for p, path in enumerate(args.pictures):
+            n = len(pictures[p]["origins"]) * len(lobes)
+            mine = index[start:start + n].reshape(len(pictures[p]["origins"]), len(lobes))
+            start += n
+            shape = (len(pictures[p]["origins"]), len(lobes), 3)
+            render, height = model(p, grids[p], WORK_SCALE)
+            snapped, _ = model(p, grids[p], WORK_SCALE, torch.logit(torch.tensor(palette[mine].reshape(shape), device=device).clamp(0.02, 0.98)))
+            psnr = lambda image: -10 * math.log10(float(((image - targets[p]) ** 2).mean()))
+            summary["pictures"][path.parent.parent.name] = {"psnr": psnr(render), "psnr_snapped": psnr(snapped)}
+            print(f"{path.parent.parent.name}: PSNR {psnr(render):.2f} dB, snapped to {FAMILIES} colours {psnr(snapped):.2f} dB", flush=True)
+            tag = path.parent.parent.name
+            cv2.imwrite(str(args.out / f"{tag}_target.png"), (works[p] * 255).astype(np.uint8))
+            cv2.imwrite(str(args.out / f"{tag}_render.png"), to_bgr(render))
+            cv2.imwrite(str(args.out / f"{tag}_snapped.png"), to_bgr(snapped))
+            relief = height.cpu().numpy()
+            cv2.imwrite(str(args.out / f"{tag}_height.png"), cv2.applyColorMap(((relief - relief.min()) / np.ptp(relief) * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS))
+            if moved is not None:
+                recoloured, _ = model(p, grids[p], WORK_SCALE, torch.logit(torch.tensor(moved[mine].reshape(shape), device=device).clamp(0.02, 0.98)))
+                cv2.imwrite(str(args.out / f"{tag}_recoloured.png"), to_bgr(recoloured))
+    (args.out / "stitch.json").write_text(json.dumps({
+        **summary, "palette_rgb": palette.tolist(), "centre_cell_px": model.centre.tolist(), "angle": model.angle.tolist(),
+        "size_px": torch.exp(model.size).tolist(), "bend": model.bend.tolist(), "height": model.height.tolist()}), encoding="utf-8")
 
 
 if __name__ == "__main__":
