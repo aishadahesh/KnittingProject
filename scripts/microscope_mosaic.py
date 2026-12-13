@@ -84,6 +84,7 @@ def pair_shift(a: np.ndarray, b: np.ndarray, predicted: np.ndarray):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--save-tiles", type=Path, help="also write each tile's sharpest-per-pixel picture here, as part<NN>_r<row>c<col>.png")
     args = parser.parse_args()
     folder = args.folder
     records = json.loads((folder / "poses.json").read_text(encoding="utf-8"))
@@ -94,6 +95,9 @@ def main() -> None:
         shots = [r for r in records if "along_um" in r and (r["row"], r["col"]) == key]
         tiles[key] = tile_picture(folder, shots)
         print(f"tile {key} registered", flush=True)
+        if args.save_tiles:
+            args.save_tiles.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(args.save_tiles / f"part{part:02d}_r{key[0]}c{key[1]}.png"), tiles[key][0])
     keys = list(tiles)
     first = keys[0]
     per_mm = float(np.median([tiles[key][4] for key in keys]))

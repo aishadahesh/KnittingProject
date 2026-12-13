@@ -32,6 +32,7 @@ from paths import MICROSCOPE_JSON  # noqa: E402
 
 AUTOCORR_PEAK_MIN = 0.12
 LATTICE_BINS = (48, 36)
+LATTICE_REFINE_SHARE = 0.04
 WINDOW_MARGIN = 0.3
 OVERLAP_PX = 16
 DETAIL_SIGMA_PX = 3.0
@@ -44,18 +45,13 @@ FIBRE_LIGHTNESS, FIBRE_CHROMA, FIBRE_RAMP = 76.0, 16.0, 10.0
 FILL_SIGMA_PX = 5.0
 
 
-def lattice(img: np.ndarray) -> np.ndarray:
-    """Rows a and b, in pixels: the repeat vectors along and across the rows."""
+def lattice(img: np.ndarray, start: np.ndarray | None = None) -> np.ndarray:
+    """Rows a and b, in pixels: the repeat vectors along and across the rows.
+
+    Found from the autocorrelation, then the lattice that leaves the least colour variance inside a cell. With `start` (rows,
+    in pixels) only that variance is minimised, within LATTICE_REFINE_SHARE of the start: for a picture too small to hold
+    many repeats of the stitch, whose repeat is known from a wider one."""
     h, w = img.shape[:2]
-    crop = img[int(0.17 * h):int(0.83 * h), int(0.19 * w):int(0.81 * w)]
-    acs = 0
-    for k in range(3):
-        c = crop[..., k] - crop[..., k].mean()
-        c = c * cv2.createHanningWindow((c.shape[1], c.shape[0]), cv2.CV_32F)
-        acs = acs + np.fft.fftshift(np.fft.ifft2(np.abs(np.fft.fft2(c, s=(512, 512))) ** 2).real)
-    acs /= acs.max()
-    peaks = np.argwhere((acs == maximum_filter(acs, size=15)) & (acs > AUTOCORR_PEAK_MIN)) - 256
-    peaks = sorted([(acs[y + 256, x + 256], x, y) for y, x in peaks if x > 0 or (x == 0 and y > 0)], reverse=True)[:8]
     ys, xs = np.mgrid[0:h, 0:w]
     points = np.stack([xs.ravel() - w / 2, ys.ravel() - h / 2], 1).astype(np.float64)
     colours = img.reshape(-1, 3)
@@ -69,10 +65,22 @@ def lattice(img: np.ndarray) -> np.ndarray:
         return sum(np.sum(np.bincount(flat, colours[:, k] ** 2, minlength=len(count)) - np.bincount(flat, colours[:, k], minlength=len(count)) ** 2 / np.maximum(count, 1))
                    for k in range(3)) / len(points)
 
-    fits = [minimize(variance, np.array([ax, ay, bx, by], float), method="Nelder-Mead", options={"xatol": 0.05, "fatol": 1e-7, "maxiter": 400})
+    options = {"xatol": 0.05, "fatol": 1e-7, "maxiter": 400}
+    if start is not None:
+        spread = LATTICE_REFINE_SHARE * np.abs(start.ravel()) + 2.0
+        return minimize(variance, start.ravel(), method="Nelder-Mead", bounds=list(zip(start.ravel() - spread, start.ravel() + spread)), options=options).x.reshape(2, 2)
+    crop = img[int(0.17 * h):int(0.83 * h), int(0.19 * w):int(0.81 * w)]
+    acs = 0
+    for k in range(3):
+        c = crop[..., k] - crop[..., k].mean()
+        c = c * cv2.createHanningWindow((c.shape[1], c.shape[0]), cv2.CV_32F)
+        acs = acs + np.fft.fftshift(np.fft.ifft2(np.abs(np.fft.fft2(c, s=(512, 512))) ** 2).real)
+    acs /= acs.max()
+    peaks = np.argwhere((acs == maximum_filter(acs, size=15)) & (acs > AUTOCORR_PEAK_MIN)) - 256
+    peaks = sorted([(acs[y + 256, x + 256], x, y) for y, x in peaks if x > 0 or (x == 0 and y > 0)], reverse=True)[:8]
+    fits = [minimize(variance, np.array([ax, ay, bx, by], float), method="Nelder-Mead", options=options)
             for _, ax, ay in peaks[:3] for _, bx, by in peaks[:6] if abs(ax * by - ay * bx) > 3000]
-    best = min(fits, key=lambda fit: fit.fun).x
-    return best.reshape(2, 2)
+    return min(fits, key=lambda fit: fit.fun).x.reshape(2, 2)
 
 
 def copies(img: np.ndarray, rows: np.ndarray, size: tuple[int, int]):
