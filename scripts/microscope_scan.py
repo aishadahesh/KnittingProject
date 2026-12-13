@@ -64,9 +64,8 @@ ORBIT_TILTS_DEG = (8, 16, 24)
 ORBIT_AZIMUTS = 36
 MAX_JOINT_JUMP_DEG = 60.0
 ORBIT_AXIS_TRIES, ORBIT_AXIS_STEP = 9, 0.0005
-MOSAIC_STACK_SPAN, MOSAIC_STACK_STEP = 0.0012, 0.00015
+MOSAIC_STACK_SPAN = 0.0012
 TILE_OVERLAP = 0.3
-MOSAIC_TILES = 4
 
 
 class NoFocus(RuntimeError):
@@ -124,6 +123,8 @@ def main() -> None:
     parser.add_argument("--roll", action="store_true", help="roll the camera with the azimuth (turns the wrist up to --wrist-limit)")
     parser.add_argument("--wrist-limit", type=float, default=30.0, help="largest wrist turn from the straight-down pose in degrees (the microscope cable and mount)")
     parser.add_argument("--mosaic", type=int, help="fabric part to tile into a top-down mosaic, a focus stack of 0.15 mm steps at every tile")
+    parser.add_argument("--tiles", type=int, default=4, help="mosaic: tiles along each side")
+    parser.add_argument("--stack-step", type=float, default=0.15, help="mosaic: focus-stack step in mm over +-1.2 mm")
     parser.add_argument("--at", type=float, nargs=2, metavar=("X", "Y"), help="lens target in the base frame, instead of each part's centre")
     parser.add_argument("--raise", dest="raised", type=float, default=0.0, metavar="M", help="metres the target stands above the modelled cloth (a board on it)")
     parser.add_argument("--ip", default="192.168.0.101")
@@ -394,18 +395,18 @@ def main() -> None:
         z0 = focus(centre)
         size = np.array([camera.get(cv2.CAP_PROP_FRAME_WIDTH), camera.get(cv2.CAP_PROP_FRAME_HEIGHT)])
         step = np.linalg.solve(scale, -np.diag(size * (1 - TILE_OVERLAP))) / 1000
-        stack = np.arange(MOSAIC_STACK_SPAN, -MOSAIC_STACK_SPAN - 1e-9, -MOSAIC_STACK_STEP)
+        stack = np.arange(MOSAIC_STACK_SPAN, -MOSAIC_STACK_SPAN - 1e-9, -args.stack_step * 1e-3)
         folder = args.out / f"mosaic_part{part:02d}"
         folder.mkdir(exist_ok=True)
-        bias, middle = 0.0, (MOSAIC_TILES - 1) / 2
+        bias, middle = 0.0, (args.tiles - 1) / 2
         stacks = {}
         for r in records:
             if "along_um" in r:
                 stacks.setdefault((r["row"], r["col"]), []).append(r)
         stacks = {tile: shots for tile, shots in stacks.items() if len(shots) == len(stack)}
         records[:] = [r for r in records if "along_um" not in r or (r["row"], r["col"]) in stacks]
-        for row in range(MOSAIC_TILES):
-            for col in (range(MOSAIC_TILES) if row % 2 == 0 else reversed(range(MOSAIC_TILES))):
+        for row in range(args.tiles):
+            for col in (range(args.tiles) if row % 2 == 0 else reversed(range(args.tiles))):
                 if (row, col) in stacks:
                     bias += max(stacks[row, col], key=lambda r: r["sharpness"])["along_um"] * 1e-6
                     continue
