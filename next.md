@@ -5,7 +5,10 @@
 - Rope model (`src/knit_ropes.py`, `scripts/microscope_ropes.py`, `scripts/microscope_rope_model.py`): fitted on parts 6, 8, 9, 10; every part is two yarns alternating by row, the stitch shape is shared (width 0.55, pitch 0.42, loop 0.20, depth 0.14 mm; the yarn radius is pitch / 2 and a free height offset replaced the fitted radius).
   The output (mesh and Gaussian PLYs, `model.html` viewer with pattern, palette and relief) reads as flat stripes, not knitting: the Chamfer fit gives loops only 0.2 mm high, while the photos show V arches taller than a row.
   Next: fit the loop shape against the photos (render against the close-up tiles), which is where the edit-mode error loop below fits; part 6's pattern is still messy.
-- The user's idea: optimise Edit Mode's own model by trial edits, keeping an edit only if the error against the scan falls (`src/scan_fit.py` has the projection and photo-fit pieces; `scripts/fit_stitch_model.py` the gsplat photo loss).
+- The edit-mode error loop (`scripts/microscope_edit_loop.py`, `src/knit_render.py`, `src/knit_error.py`) is built: Edit Mode's model is drawn top-down at the photo's scale, scored on yarn colours and edges, and edited by trial (kept only if the error falls), coarse to fine.
+  Tests: a synthetic recovery test passes (the loop finds a bulge it was off by), 490 tests pass.
+  Real photos (tile r1c1, 3 held out): part 10 colour error 0.46 at blur 2 px, part 9 0.55; the edge term stays near 0.9 (weak, needs a better measure); the model is still not the V chevrons of the photos.
+  Next: a better edge/orientation term, per-stitch colours (accents), more control points per loop, then the splat comparison and loading `edit_mode_model.json` in Edit Mode.
 
 ## Microscope: parts 6, 8, 9 and the 3D stitch model (Dec 13)
 

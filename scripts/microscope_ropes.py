@@ -26,13 +26,12 @@ from scipy.spatial import cKDTree
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 import gaussian_splatting  # noqa: E402
+import knit_error  # noqa: E402
 import knit_ropes  # noqa: E402
 import strand_equations  # noqa: E402
 
-COLOURS = ("red", "yellow", "blue", "black")
-MIN_OPACITY, MIN_CHROMA = 0.3, 25.0
-RED_HUES, BLUE_HUES, YELLOW_HUES = (340.0, 70.0), (250.0, 320.0), (80.0, 130.0)
-BLACK_LIGHTNESS, FUZZ_LIGHTNESS = 28.0, 70.0
+COLOURS = knit_error.COLOURS
+MIN_OPACITY, FUZZ_LIGHTNESS = 0.3, 70.0
 NEIGHBOURS, NEIGHBOUR_MM = 7, 0.12
 NEAR_MM = 0.3
 UNEXPLAINED_MM = 0.2
@@ -52,17 +51,11 @@ def load_patch(run: Path, dataset: Path):
     flat = strand_equations.lay_flat(splat, -looking.mean(axis=0))
     points = flat["positions"].astype(np.float64) * 1000.0 / float(parser["scale"])
     points -= np.median(points, axis=0)
-    lab = cv2.cvtColor(splat["colours"][None].astype(np.float32), cv2.COLOR_RGB2LAB)[0]
-    chroma, hue = np.hypot(lab[:, 1], lab[:, 2]), np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360
-    colour = np.full(len(points), -1)
-    coloured = (chroma > MIN_CHROMA) & (lab[:, 0] > 25)
-    colour[coloured & ((hue < RED_HUES[1]) | (hue > RED_HUES[0]))] = 0
-    colour[coloured & (hue > YELLOW_HUES[0]) & (hue < YELLOW_HUES[1])] = 1
-    colour[coloured & (hue > BLUE_HUES[0]) & (hue < BLUE_HUES[1])] = 2
-    colour[(lab[:, 0] < BLACK_LIGHTNESS) & (chroma < MIN_CHROMA)] = 3
+    colour = knit_error.yarn_classes(splat["colours"])
+    lightness = knit_error.lab_of(splat["colours"])[:, 0]
     opaque = splat["opacity"] >= MIN_OPACITY
     colour[~opaque] = -1
-    shaded = np.flatnonzero((colour < 0) & opaque & (lab[:, 0] <= FUZZ_LIGHTNESS))
+    shaded = np.flatnonzero((colour < 0) & opaque & (lightness <= FUZZ_LIGHTNESS))
     known = np.flatnonzero(colour >= 0)
     distance, nearest = cKDTree(points[known]).query(points[shaded], NEIGHBOURS)
     votes = np.where(distance <= NEIGHBOUR_MM, colour[known][nearest], -1)

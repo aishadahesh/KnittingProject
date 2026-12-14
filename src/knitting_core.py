@@ -68,8 +68,11 @@ def _height_grid_from_params(params, bitmap, lh_idx):
     return grid
 
 
-def build_parametric_control_rows(params, bitmap, pidx, lh_idx, spl=5, loop_heights=None):
-    """Build stitch control rows with per-bitmap-cell loop heights."""
+def build_parametric_control_rows(params, bitmap, pidx, lh_idx, spl=5, loop_heights=None, point_offsets=None):
+    """Build stitch control rows with per-bitmap-cell loop heights.
+
+    `point_offsets` moves control points after the loop equations: (spl, 3) for the same move in every stitch, or
+    (rows, columns, spl, 3) for one per stitch, indexed by the point's place t in its loop, in the model's units."""
     p = np.asarray(params, dtype=np.float32)
     bitmap_array = np.asarray(bitmap, dtype=np.float32)
     stitch_bulge = float(p[pidx["stitch_bulge"]])
@@ -109,11 +112,13 @@ def build_parametric_control_rows(params, bitmap, pidx, lh_idx, spl=5, loop_heig
     peak_factor = float(np.max((1.0 - np.cos(base_t_values)) / 2.0)) if int(spl) > 0 else 1.0
     peak_factor = max(peak_factor, 1e-6)
     rows = []
+    offsets = np.broadcast_to(np.zeros((spl, 3)) if point_offsets is None else np.asarray(point_offsets, dtype=float), (n_rows, n_cols, int(spl), 3))
 
     for row_idx in range(n_rows):
         row_points = []
         col_indices = range(n_cols) if row_idx % 2 == 0 else range(n_cols - 1, -1, -1)
         t_values = base_t_values if row_idx % 2 == 0 else base_t_values[::-1]
+        t_places = np.arange(int(spl)) if row_idx % 2 == 0 else np.arange(int(spl))[::-1]
 
         for col_idx in col_indices:
             # A stitch grows upward to take the place of the switched-off cells
@@ -136,7 +141,7 @@ def build_parametric_control_rows(params, bitmap, pidx, lh_idx, spl=5, loop_heig
                 loop_height += (span - 1) * dy / peak_factor
             else:
                 loop_height = 0.0
-            for t in t_values:
+            for place, t in zip(t_places, t_values):
                 # The bulge scales with the stitch too, so its shape stays the
                 # same proportion of a stitch at any width.
                 x = (
@@ -146,7 +151,7 @@ def build_parametric_control_rows(params, bitmap, pidx, lh_idx, spl=5, loop_heig
                 ) * stitch_width
                 y = row_idx * dy - loop_height * (np.cos(t) - 1.0) / 2.0
                 z = has_loop * stitch_z * (np.cos(2.0 * t) - 1.0) / 2.0
-                row_points.append([x, y, z])
+                row_points.append([x, y, z] + has_loop * offsets[row_idx, col_idx, place])
 
         # Carry the row all the way to the right-hand edge of the fabric.
         #
@@ -159,7 +164,7 @@ def build_parametric_control_rows(params, bitmap, pidx, lh_idx, spl=5, loop_heig
         # way the row runs, the edge belongs at the end that reaches for it:
         # appended when the row finishes on the right, prepended when it starts
         # there. Both then span exactly one period, 0 .. n_cols * stitch_width.
-        edge_point = [float(n_cols) * stitch_width, row_idx * dy, 0.0]
+        edge_point = [float(n_cols) * stitch_width, row_idx * dy, 0.0] + float(scale_factors[row_idx, 0] > 0) * offsets[row_idx, 0, 0]
         if row_idx % 2 == 0:
             row_points.append(edge_point)
         else:
@@ -325,6 +330,7 @@ def eval_centerline(cp, D, nout, t=None, to=None):
         t = np.concatenate(([0.0], np.cumsum(np.maximum(np.linalg.norm(np.diff(cp_aug, axis=0), axis=1), 1e-6))))
         to = np.linspace(t[0], t[-1], nout)
     cp_detrended = cp_aug - D[None, :] * (t / t[-1])[:, None]
+    cp_detrended[-1] = cp_detrended[0]
     if len(cp) == 2:
         pts_detrended = np.column_stack([np.interp(to, t, cp_detrended[:, i]) for i in range(3)])
     else:
