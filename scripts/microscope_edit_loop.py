@@ -32,11 +32,12 @@ import knitting_core  # noqa: E402
 import paths  # noqa: E402
 
 PX_PER_MM, SIZE = 178.6, (640, 480)
-SEGMENTS, LOOP_RES, POINTS_PER_LOOP = 10, 6, 5
-COLUMNS, ROWS, SPLITS = 14, 12, 3
+SEGMENTS, LOOP_RES = 10, 6
+COLUMNS, ROWS = 14, 12
+OPTIONS = {"points": 5, "splits": 7, "radius": None, "sweeps": 12, "weights": knit_error.WEIGHTS}
 START_STITCH_MM, START_PITCH_MM = 0.548, 0.416
 MIN_VOTE_PIXELS = 30
-MIN_GAIN, MIN_STEP_SHARE, MAX_SWEEPS = 1e-4, 1 / 16, 12
+MIN_GAIN, MIN_STEP_SHARE = 1e-4, 1 / 16
 REPEAT_AGREEMENT = 0.8
 ROTATIONS_DEG, FLIPS = np.arange(-10, 11, 4), ((1, 1), (1, -1), (-1, 1), (-1, -1))
 SHIFT_STEPS = (6, 8)
@@ -46,7 +47,7 @@ STEPS = {"params": 0.05, "offsets": 0.3, "scale": 0.03, "origin": 0.03, "rotatio
 LOOP_HEIGHT_PREFIX = "loop_height_"
 
 
-def load_setup(px_per_mm: float = PX_PER_MM) -> dict:
+def load_setup(px_per_mm: float = PX_PER_MM, options: dict = OPTIONS) -> dict:
     """The fixed context of every model: Edit Mode's config, parameter index, bounds, bitmap and mesh resolution."""
     config = json.loads(paths.CONFIG_JSON.read_text(encoding="utf-8"))
     definitions = config["knit_parameters"]["parameters"]
@@ -54,7 +55,7 @@ def load_setup(px_per_mm: float = PX_PER_MM) -> dict:
     heights = sorted((name for name in pidx if name.startswith(LOOP_HEIGHT_PREFIX)), key=lambda name: int(name.rsplit("_", 1)[1]))
     kp = {**config["knit_parameters"], "segments": SEGMENTS, "loop_res": LOOP_RES}
     return {"config": {**config, "knit_parameters": kp}, "pidx": pidx, "heights": tuple(pidx[n] for n in heights), "bounds": np.array([p["range"] for p in definitions]),
-            "initial": np.array([p["initial"] for p in definitions], np.float32), "px_per_mm": px_per_mm, "bitmap": np.ones((ROWS, COLUMNS), np.float32)}
+            "initial": np.array([p["initial"] for p in definitions], np.float32), "px_per_mm": px_per_mm, "options": options, "bitmap": np.ones((ROWS, COLUMNS), np.float32)}
 
 
 def start_state(setup: dict, row_colours: list[int]) -> dict:
@@ -62,11 +63,13 @@ def start_state(setup: dict, row_colours: list[int]) -> dict:
     params = setup["initial"].copy()
     scale = START_STITCH_MM / params[setup["pidx"]["stitch_width"]]
     params[setup["pidx"]["dy"]] = START_PITCH_MM / scale
-    return {"params": params, "offsets": np.zeros((POINTS_PER_LOOP, 3)), "scale": scale, "origin": np.zeros(2), "rotation": 0.0, "flip": (1, 1), "row_colours": row_colours}
+    if setup["options"]["radius"] is not None:
+        params[setup["pidx"]["radius"]] = setup["options"]["radius"]
+    return {"params": params, "offsets": np.zeros((setup["options"]["points"], 3)), "scale": scale, "origin": np.zeros(2), "rotation": 0.0, "flip": (1, 1), "row_colours": row_colours}
 
 
 def control_rows(state: dict, setup: dict) -> list:
-    return knitting_core.build_parametric_control_rows(state["params"], setup["bitmap"], setup["pidx"], setup["heights"], POINTS_PER_LOOP, point_offsets=state["offsets"])
+    return knitting_core.build_parametric_control_rows(state["params"], setup["bitmap"], setup["pidx"], setup["heights"], setup["options"]["points"], point_offsets=state["offsets"])
 
 
 def model_centre_mm(state: dict, setup: dict) -> np.ndarray:
@@ -85,10 +88,10 @@ def render(state: dict, setup: dict, targets: dict | None = None) -> dict:
     params = state["params"]
     width = params[setup["pidx"]["stitch_width"]]
     meshes = knitting_core.build_spline_mesh(control_rows(state, setup), params, setup["config"], setup["pidx"], np.array([COLUMNS * width, 0.0, 0.0]))
-    vertices, triangles, ids = knit_render.tube_arrays(meshes, SEGMENTS, COLUMNS, width, SPLITS)
+    vertices, triangles, ids = knit_render.tube_arrays(meshes, SEGMENTS, COLUMNS, width, setup["options"]["splits"])
     picture = knit_render.render_top(vertices * state["scale"], triangles, ids, setup["px_per_mm"], SIZE, model_centre_mm(state, setup) + state["origin"], state["rotation"], state["flip"])
     cells = picture["colour"]
-    grid = np.array(state["row_colours"])[np.arange(ROWS) % len(state["row_colours"])][:, None] * np.ones((1, COLUMNS * SPLITS), int)
+    grid = np.array(state["row_colours"])[np.arange(ROWS) % len(state["row_colours"])][:, None] * np.ones((1, COLUMNS * setup["options"]["splits"]), int)
     if targets is not None:
         grid = vote_colours(cells, targets["colour"], grid)
     colour = np.where(cells >= 0, grid.ravel()[np.clip(cells, 0, None)], -1)
@@ -101,7 +104,7 @@ def synthetic_targets(picture: dict, blur: float = knit_error.BLUR_PX) -> dict:
 
 
 def score(state: dict, setup: dict, targets: dict) -> dict:
-    return knit_error.error(render(state, setup, targets), targets)
+    return knit_error.error(render(state, setup, targets), targets, setup["options"]["weights"])
 
 
 def register(state: dict, setup: dict, targets: dict, rotations=ROTATIONS_DEG, flips=FLIPS) -> dict:
@@ -124,7 +127,7 @@ def edits_of(setup: dict, stage: str) -> list[tuple]:
         return [("params", pidx[name], STEPS["params"]) for name in ("stitch_bulge", "stitch_z", "dy", "radius", "ellipse_ratio", "stitch_width")] + \
                [("params", list(setup["heights"]), STEPS["params"]), ("scale", None, STEPS["scale"])] + \
                [("origin", axis, STEPS["origin"]) for axis in range(2)] + [("rotation", None, STEPS["rotation"])]
-    return [("offsets", (point, axis), STEPS["offsets"]) for point in range(POINTS_PER_LOOP) for axis in range(3)]
+    return [("offsets", (point, axis), STEPS["offsets"]) for point in range(setup["options"]["points"]) for axis in range(3)]
 
 
 def nudge(state: dict, setup: dict, key: str, index, delta: float):
@@ -145,7 +148,7 @@ def nudge(state: dict, setup: dict, key: str, index, delta: float):
 def climb(state: dict, setup: dict, targets: dict, stage: str, log: list) -> dict:
     """The state after sweeps of trial edits of one stage, each kept only if the error falls."""
     best, shrink = score(state, setup, targets), 1.0
-    for _ in range(MAX_SWEEPS):
+    for _ in range(setup["options"]["sweeps"]):
         improved = False
         for key, index, base in edits_of(setup, stage):
             for sign in (1.0, -1.0):
@@ -222,8 +225,13 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--validate", type=Path, nargs="*", default=[])
     parser.add_argument("--px-per-mm", type=float, default=PX_PER_MM)
+    parser.add_argument("--points", type=int, default=OPTIONS["points"], help="control points per loop")
+    parser.add_argument("--splits", type=int, default=OPTIONS["splits"], help="colour pieces per stitch")
+    parser.add_argument("--radius", type=float, help="starting yarn radius, Edit Mode units")
+    parser.add_argument("--sweeps", type=int, default=OPTIONS["sweeps"])
+    parser.add_argument("--weights", type=float, nargs=3, default=list(knit_error.WEIGHTS.values()), metavar=("COLOUR", "EDGE", "ORIENT"))
     args = parser.parse_args()
-    setup = load_setup(args.px_per_mm)
+    setup = load_setup(args.px_per_mm, {"points": args.points, "splits": args.splits, "radius": args.radius, "sweeps": args.sweeps, "weights": dict(zip(knit_error.WEIGHTS, args.weights))})
     photos = {path: cv2.imread(str(path)) for path in [args.photo, *args.validate]}
     state = start_state(setup, row_colours_of(args.fit))
     args.out.mkdir(parents=True, exist_ok=True)

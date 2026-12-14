@@ -8,9 +8,11 @@
 - The edit-mode error loop (`scripts/microscope_edit_loop.py`, `src/knit_render.py`, `src/knit_error.py`) is built: Edit Mode's model is drawn top-down at the photo's scale, scored on yarn colours and edges, and edited by trial (kept only if the error falls), coarse to fine.
   Tests: a synthetic recovery test passes (the loop finds a bulge it was off by), 490 tests pass.
   Error terms now: colour regions (a model gap counts as black), edge correlation (weak, about 0.9), strand orientation; the loop also tries random joint moves.
-  Each third of a stitch now takes the yarn colour most of its photo pixels have (so a red row carries yellow stitches and a blue row black ones, the user's 0101 idea); `stitch_colours.json` holds the grid.
-  Share of known photo pixels with the right yarn colour (tile r1c1): part 10 65% -> 75%, part 9 61% -> 69%; yellow and black appear, the red/blue boundary zigzags like the photo; the stitches are still joined bands, not separate lobes with gaps.
-  Next: lobes with gaps (thinner yarn, more control points per loop), then the splat comparison and loading `edit_mode_model.json` in Edit Mode.
+  Each seventh of a stitch now takes the yarn colour most of its photo pixels have (so a red row carries yellow stitches and a blue row black ones, the user's 0101 idea); `stitch_colours.json` holds the grid; `--points`, `--splits`, `--radius`, `--weights`, `--sweeps` set the options.
+  Share of known photo pixels with the right yarn colour (tile r1c1): part 10 65% -> 79%, part 9 61% -> 78%.
+  Tried on part 10 (tile r1c1): 8 control points per loop 74% (5 give 75% at 3 pieces), 24 sweeps 75%, thinner starting yarn 73%, heavier orientation weight no gain, 5 pieces 78%, 7 pieces 79%, 9 pieces 77% (part 9).
+  The pieces are jagged: more pieces means more freedom to pick colours, so the match is partly flattering; the stitches are still joined bands, not lobes with gaps.
+  Next: lobes with gaps (a different loop shape, not more points), the splat comparison, and loading `edit_mode_model.json` in Edit Mode.
 
 ## Microscope: parts 6, 8, 9 and the 3D stitch model (Dec 13)
 
