@@ -30,3 +30,10 @@ def test_the_edit_mode_file_has_the_rows_params_and_bitmap_edit_mode_saves():
     saved = loop.edit_mode_file(loop.start_state(setup, [0, 2]), setup)
     assert set(saved["params"]) == set(setup["pidx"])
     assert len(saved["spline_control_rows"]) == len(saved["spline_radius_rows"]) == np.shape(saved["bitmap"])[0]
+
+
+def test_a_stitch_takes_the_colour_most_of_its_photo_pixels_have():
+    cells = np.array([[0, 0, 1, 1], [0, 0, 1, 1], [-1, -1, 1, 1]])
+    photo = np.array([[2, 2, 3, 3], [2, 1, 3, 3], [2, 2, 3, 0]])
+    grid = loop.vote_colours(cells, photo, np.zeros((1, 2), int), min_pixels=2)
+    assert grid.tolist() == [[2, 3]]

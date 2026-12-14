@@ -3,7 +3,7 @@
 The model is the tube meshes of knitting_core.build_spline_mesh (one per row), in millimetres with z up toward the viewer.
 The picture looks straight down: x to the right and y up the picture, turned by `rotation` and shifted by `origin` first,
 `px_per_mm` pixels to the millimetre. It returns the clay shade (how much each pixel faces the viewer), the yarn colour index of
-each pixel (-1 where there is no yarn) and the height.
+each pixel (-1 where there is no yarn) and the height. The "colour" it draws with is whatever number each vertex carries (below 65535).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import numpy as np
 import knitting_core
 
 HEIGHT_RANGE_MM = 10.0
+MAX_IDS = 65535
 VERTEX = """#version 330
 uniform mat4 mvp;
 in vec3 position;
@@ -32,21 +33,25 @@ layout(location = 1) out vec4 klass;
 void main() {
     vec3 n = normalize(cross(dFdx(world), dFdy(world)));
     shade = vec4(vec3(0.2 + 0.8 * abs(n.z)), 1.0);
-    klass = vec4((cls + 1.0) / 255.0, 0.0, 0.0, 1.0);
+    float code = cls + 1.0;
+    klass = vec4(mod(code, 256.0) / 255.0, floor(code / 256.0) / 255.0, 0.0, 1.0);
 }
 """
 
 
-def tube_arrays(meshes: list, segments: int, row_colours) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(vertices n x 3, triangles m x 3, colour index per vertex) of the row tubes, a row taking `row_colours[row % len]`."""
+def tube_arrays(meshes: list, segments: int, columns: int, stitch_width: float, splits: int = 1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(vertices n x 3, triangles m x 3, piece id per vertex = row * columns * splits + piece) of the row tubes, in the model's units;
+    a vertex belongs to the piece, one of `splits` equal parts of a stitch, that its ring's middle lies in."""
+    assert len(meshes) * columns * splits < MAX_IDS
     quads = knitting_core.compute_knitting_faces(segments, meshes)
-    vertices, triangles, colours, start = [], [], [], 0
-    for row, ((verts, _), faces) in enumerate(zip(meshes, quads)):
+    vertices, triangles, ids, start = [], [], [], 0
+    for row, ((verts, rings), faces) in enumerate(zip(meshes, quads)):
         vertices.append(verts)
         triangles.append(np.concatenate([faces[:, [0, 1, 2]], faces[:, [0, 2, 3]]]) + start)
-        colours.append(np.full(len(verts), row_colours[row % len(row_colours)]))
+        ring_x = verts[:, 0].reshape(rings, segments).mean(axis=1)
+        ids.append(np.repeat(row * columns * splits + np.clip(np.floor(ring_x / stitch_width * splits), 0, columns * splits - 1), segments))
         start += len(verts)
-    return np.vstack(vertices).astype(np.float32), np.vstack(triangles).astype(np.uint32), np.concatenate(colours).astype(np.float32)
+    return np.vstack(vertices).astype(np.float32), np.vstack(triangles).astype(np.uint32), np.concatenate(ids).astype(np.float32)
 
 
 @functools.cache
@@ -77,7 +82,7 @@ def render_top(vertices: np.ndarray, triangles: np.ndarray, colours: np.ndarray,
     vao.render()
     flipped = lambda raw, shape: np.frombuffer(raw, "u1").reshape(*size[::-1], 4)[::-1][..., shape]  # noqa: E731
     shade = flipped(textures[0].read(), 0) / 255.0
-    colour = flipped(textures[1].read(), 0).astype(int) - 1
+    colour = flipped(textures[1].read(), 0).astype(int) + 256 * flipped(textures[1].read(), 1).astype(int) - 1
     z = np.frombuffer(depth.read(), "f4").reshape(*size[::-1])[::-1]
     height = np.where(colour >= 0, (1.0 - z * 2.0) * HEIGHT_RANGE_MM, np.nan)
     for resource in (vao, vbo, ibo):

@@ -33,8 +33,9 @@ import paths  # noqa: E402
 
 PX_PER_MM, SIZE = 178.6, (640, 480)
 SEGMENTS, LOOP_RES, POINTS_PER_LOOP = 10, 6, 5
-COLUMNS, ROWS = 14, 12
+COLUMNS, ROWS, SPLITS = 14, 12, 3
 START_STITCH_MM, START_PITCH_MM = 0.548, 0.416
+MIN_VOTE_PIXELS = 30
 MIN_GAIN, MIN_STEP_SHARE, MAX_SWEEPS = 1e-4, 1 / 16, 12
 REPEAT_AGREEMENT = 0.8
 ROTATIONS_DEG, FLIPS = np.arange(-10, 11, 4), ((1, 1), (1, -1), (-1, 1), (-1, -1))
@@ -72,12 +73,26 @@ def model_centre_mm(state: dict, setup: dict) -> np.ndarray:
     return np.array([COLUMNS * state["params"][setup["pidx"]["stitch_width"]], ROWS * state["params"][setup["pidx"]["dy"]]]) * state["scale"] / 2
 
 
-def render(state: dict, setup: dict) -> dict:
+def vote_colours(cells: np.ndarray, photo: np.ndarray, grid: np.ndarray, min_pixels: int = MIN_VOTE_PIXELS) -> np.ndarray:
+    """The piece colour grid where every piece seen in at least `min_pixels` pixels takes the yarn colour most of them have in the photo."""
+    seen = (cells >= 0) & (photo >= 0)
+    counts = np.bincount(cells[seen] * len(knit_error.COLOURS) + photo[seen], minlength=grid.size * len(knit_error.COLOURS)).reshape(-1, len(knit_error.COLOURS))
+    return np.where((counts.sum(axis=1) >= min_pixels), counts.argmax(axis=1), grid.ravel()).reshape(grid.shape)
+
+
+def render(state: dict, setup: dict, targets: dict | None = None) -> dict:
+    """The top-down picture of the model, each third of a stitch in its row's colour or, given photo `targets`, in the colour most of its pixels have there; adds "cell" (piece id per pixel) and "grid" (colour of each piece)."""
     params = state["params"]
-    period = np.array([COLUMNS * params[setup["pidx"]["stitch_width"]], 0.0, 0.0])
-    meshes = knitting_core.build_spline_mesh(control_rows(state, setup), params, setup["config"], setup["pidx"], period)
-    vertices, triangles, colours = knit_render.tube_arrays(meshes, SEGMENTS, state["row_colours"])
-    return knit_render.render_top(vertices * state["scale"], triangles, colours, setup["px_per_mm"], SIZE, model_centre_mm(state, setup) + state["origin"], state["rotation"], state["flip"])
+    width = params[setup["pidx"]["stitch_width"]]
+    meshes = knitting_core.build_spline_mesh(control_rows(state, setup), params, setup["config"], setup["pidx"], np.array([COLUMNS * width, 0.0, 0.0]))
+    vertices, triangles, ids = knit_render.tube_arrays(meshes, SEGMENTS, COLUMNS, width, SPLITS)
+    picture = knit_render.render_top(vertices * state["scale"], triangles, ids, setup["px_per_mm"], SIZE, model_centre_mm(state, setup) + state["origin"], state["rotation"], state["flip"])
+    cells = picture["colour"]
+    grid = np.array(state["row_colours"])[np.arange(ROWS) % len(state["row_colours"])][:, None] * np.ones((1, COLUMNS * SPLITS), int)
+    if targets is not None:
+        grid = vote_colours(cells, targets["colour"], grid)
+    colour = np.where(cells >= 0, grid.ravel()[np.clip(cells, 0, None)], -1)
+    return {**picture, "cell": cells, "colour": colour, "grid": grid}
 
 
 def synthetic_targets(picture: dict, blur: float = knit_error.BLUR_PX) -> dict:
@@ -86,7 +101,7 @@ def synthetic_targets(picture: dict, blur: float = knit_error.BLUR_PX) -> dict:
 
 
 def score(state: dict, setup: dict, targets: dict) -> dict:
-    return knit_error.error(render(state, setup), targets)
+    return knit_error.error(render(state, setup, targets), targets)
 
 
 def register(state: dict, setup: dict, targets: dict, rotations=ROTATIONS_DEG, flips=FLIPS) -> dict:
@@ -223,13 +238,14 @@ def main() -> None:
         state = climb_joint(state, setup, targets[args.photo], log) if stage == "joint" else climb(state, setup, targets[args.photo], stage, log)
         result = score(state, setup, targets[args.photo])
         print(f"{stage} at blur {blur:g}: {len(log) - kept} edits kept; error {result['total']:.4f} (colour {result['colour']:.4f}, edge {result['edge']:.4f}, orient {result['orient']:.4f})", flush=True)
-    cv2.imwrite(str(args.out / "fit.png"), picture_of(render(state, setup), targets[args.photo], photos[args.photo]))
+    cv2.imwrite(str(args.out / "fit.png"), picture_of(render(state, setup, targets[args.photo]), targets[args.photo], photos[args.photo]))
     for path in args.validate:
         moved = register(state, setup, targets[path], rotations=[state["rotation"]], flips=[state["flip"]])
         result = score(moved, setup, targets[path])
         print(f"held out {path.name}: error {result['total']:.4f} (colour {result['colour']:.4f}, edge {result['edge']:.4f}, orient {result['orient']:.4f})", flush=True)
-        cv2.imwrite(str(args.out / f"held_out_{path.stem}.png"), picture_of(render(moved, setup), targets[path], photos[path]))
+        cv2.imwrite(str(args.out / f"held_out_{path.stem}.png"), picture_of(render(moved, setup, targets[path]), targets[path], photos[path]))
     (args.out / "log.json").write_text(json.dumps({"start": start, "end": score(state, setup, targets[args.photo]), "edits": log}), encoding="utf-8")
+    (args.out / "stitch_colours.json").write_text(json.dumps(render(state, setup, targets[args.photo])["grid"].tolist()), encoding="utf-8")
     (args.out / "edit_mode_model.json").write_text(json.dumps(edit_mode_file(state, setup)), encoding="utf-8")
 
 
