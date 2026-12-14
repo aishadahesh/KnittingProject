@@ -39,7 +39,8 @@ MIN_GAIN, MIN_STEP_SHARE, MAX_SWEEPS = 1e-4, 1 / 16, 12
 REPEAT_AGREEMENT = 0.8
 ROTATIONS_DEG, FLIPS = np.arange(-10, 11, 4), ((1, 1), (1, -1), (-1, 1), (-1, -1))
 SHIFT_STEPS = (6, 8)
-STAGES = (("shape", 8.0), ("offsets", 8.0), ("shape", 4.0), ("offsets", 4.0), ("shape", 2.0), ("offsets", 2.0))
+STAGES = (("shape", 8.0), ("offsets", 8.0), ("joint", 8.0), ("shape", 4.0), ("offsets", 4.0), ("joint", 4.0), ("shape", 2.0), ("offsets", 2.0), ("joint", 2.0))
+JOINT_TRIES, JOINT_PATIENCE, JOINT_STEP = 150, 25, {"offsets": 0.3, "params": 0.04}
 STEPS = {"params": 0.05, "offsets": 0.3, "scale": 0.03, "origin": 0.03, "rotation": 1.5}
 LOOP_HEIGHT_PREFIX = "loop_height_"
 
@@ -81,7 +82,7 @@ def render(state: dict, setup: dict) -> dict:
 
 def synthetic_targets(picture: dict, blur: float = knit_error.BLUR_PX) -> dict:
     """Targets made from a render, to test the loop against a model whose answer is known."""
-    return {"colour": picture["colour"], "edges": knit_error.render_edges(picture, blur), "blur": blur}
+    return {"colour": picture["colour"], "edges": knit_error.render_edges(picture, blur), "orient": knit_error.orientation_map(knit_error.render_look(picture), 2.0 * blur), "blur": blur}
 
 
 def score(state: dict, setup: dict, targets: dict) -> dict:
@@ -149,6 +150,24 @@ def climb(state: dict, setup: dict, targets: dict, stage: str, log: list) -> dic
     return state
 
 
+def climb_joint(state: dict, setup: dict, targets: dict, log: list, seed: int = 0) -> dict:
+    """The state after random moves of all the offsets and shape numbers at once, each kept only if the error falls; the moves shrink after a run of misses."""
+    rng, best, shrink, misses = np.random.default_rng(seed), score(state, setup, targets), 1.0, 0
+    for _ in range(JOINT_TRIES):
+        trial = copy.deepcopy(state)
+        trial["offsets"] += rng.normal(0.0, JOINT_STEP["offsets"] * shrink, trial["offsets"].shape)
+        trial["params"] = np.clip(trial["params"] * (1 + rng.normal(0.0, JOINT_STEP["params"] * shrink, trial["params"].shape)), setup["bounds"][:, 0], setup["bounds"][:, 1]).astype(np.float32)
+        result = score(trial, setup, targets)
+        if result["total"] < best["total"] - MIN_GAIN:
+            state, best, misses = trial, result, 0
+            log.append({"stage": "joint", "blur": targets["blur"], "edit": ["all", None], "delta": shrink, **best})
+        else:
+            misses += 1
+            if misses >= JOINT_PATIENCE:
+                shrink, misses = shrink / 2, 0
+    return state
+
+
 def picture_of(picture: dict, targets: dict, photo: np.ndarray) -> np.ndarray:
     """photo | model in the yarn colours | where the colours agree (green), differ (red) or the photo's colour is unknown (grey)."""
     palette = np.array([[60, 70, 230], [120, 230, 240], [230, 130, 70], [60, 60, 60]], np.uint8)
@@ -197,18 +216,18 @@ def main() -> None:
     targets = {path: knit_error.photo_targets(photo, STAGES[0][1]) for path, photo in photos.items()}
     state = register(state, setup, targets[args.photo])
     start = score(state, setup, targets[args.photo])
-    print(f"registered: rotation {state['rotation']:+.0f} deg, mirror {state['flip']}, shift {state['origin'].round(2)} mm; error {start['total']:.4f} (colour {start['colour']:.4f}, edge {start['edge']:.4f})", flush=True)
+    print(f"registered: rotation {state['rotation']:+.0f} deg, mirror {state['flip']}, shift {state['origin'].round(2)} mm; error {start['total']:.4f} (colour {start['colour']:.4f}, edge {start['edge']:.4f}, orient {start['orient']:.4f})", flush=True)
     for stage, blur in STAGES:
         targets = {path: knit_error.photo_targets(photo, blur) for path, photo in photos.items()}
         kept = len(log)
-        state = climb(state, setup, targets[args.photo], stage, log)
+        state = climb_joint(state, setup, targets[args.photo], log) if stage == "joint" else climb(state, setup, targets[args.photo], stage, log)
         result = score(state, setup, targets[args.photo])
-        print(f"{stage} at blur {blur:g}: {len(log) - kept} edits kept; error {result['total']:.4f} (colour {result['colour']:.4f}, edge {result['edge']:.4f})", flush=True)
+        print(f"{stage} at blur {blur:g}: {len(log) - kept} edits kept; error {result['total']:.4f} (colour {result['colour']:.4f}, edge {result['edge']:.4f}, orient {result['orient']:.4f})", flush=True)
     cv2.imwrite(str(args.out / "fit.png"), picture_of(render(state, setup), targets[args.photo], photos[args.photo]))
     for path in args.validate:
         moved = register(state, setup, targets[path], rotations=[state["rotation"]], flips=[state["flip"]])
         result = score(moved, setup, targets[path])
-        print(f"held out {path.name}: error {result['total']:.4f} (colour {result['colour']:.4f}, edge {result['edge']:.4f})", flush=True)
+        print(f"held out {path.name}: error {result['total']:.4f} (colour {result['colour']:.4f}, edge {result['edge']:.4f}, orient {result['orient']:.4f})", flush=True)
         cv2.imwrite(str(args.out / f"held_out_{path.stem}.png"), picture_of(render(moved, setup), targets[path], photos[path]))
     (args.out / "log.json").write_text(json.dumps({"start": start, "end": score(state, setup, targets[args.photo]), "edits": log}), encoding="utf-8")
     (args.out / "edit_mode_model.json").write_text(json.dumps(edit_mode_file(state, setup)), encoding="utf-8")

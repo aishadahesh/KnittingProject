@@ -7,8 +7,9 @@
   Next: fit the loop shape against the photos (render against the close-up tiles), which is where the edit-mode error loop below fits; part 6's pattern is still messy.
 - The edit-mode error loop (`scripts/microscope_edit_loop.py`, `src/knit_render.py`, `src/knit_error.py`) is built: Edit Mode's model is drawn top-down at the photo's scale, scored on yarn colours and edges, and edited by trial (kept only if the error falls), coarse to fine.
   Tests: a synthetic recovery test passes (the loop finds a bulge it was off by), 490 tests pass.
-  Real photos (tile r1c1, 3 held out): part 10 colour error 0.46 at blur 2 px, part 9 0.55; the edge term stays near 0.9 (weak, needs a better measure); the model is still not the V chevrons of the photos.
-  Next: a better edge/orientation term, per-stitch colours (accents), more control points per loop, then the splat comparison and loading `edit_mode_model.json` in Edit Mode.
+  Error terms now: colour regions (a model gap counts as black), edge correlation (weak, about 0.9), strand orientation; the loop also tries random joint moves.
+  Share of known photo pixels with the right yarn colour (tile r1c1): part 10 65% -> 72%, part 9 61% -> 63%; the model gets the red/blue bands and their zigzag boundary, but the stitches are solid bands, not separate lobes with gaps.
+  Next: lobes with gaps (thinner yarn, more control points per loop), per-stitch colours (yellow/black accents), then the splat comparison and loading `edit_mode_model.json` in Edit Mode.
 
 ## Microscope: parts 6, 8, 9 and the 3D stitch model (Dec 13)
 
